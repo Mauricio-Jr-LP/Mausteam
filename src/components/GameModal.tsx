@@ -1,0 +1,485 @@
+import React, { useEffect, useState } from 'react';
+import { FolderOpen, Image, Plus, Search, Trash2, X } from 'lucide-react';
+import type { GameEntry, PathKind, PathMapping } from '../../shared/types';
+import { COVER_PRESETS, getCoverStyle, slugify } from '../utils/format';
+
+interface GameModalProps {
+  initial?: Partial<GameEntry>;
+  defaultInstallDir: string;
+  onClose: () => void;
+  onSave: (game: GameEntry) => Promise<void>;
+}
+
+const PLACEHOLDERS = ['{GAME_DIR}', '{APPDATA}', '{LOCALAPPDATA}', '{LOCALLOW}', '{DOCUMENTS}'];
+
+export const GameModal: React.FC<GameModalProps> = ({
+  initial,
+  defaultInstallDir,
+  onClose,
+  onSave,
+}) => {
+  const [name, setName] = useState(initial?.name || '');
+  const [subtitle, setSubtitle] = useState(initial?.subtitle || '');
+  const [installDir, setInstallDir] = useState(initial?.installDir || '');
+  const [executable, setExecutable] = useState(initial?.executable || '');
+  const [launchArgs, setLaunchArgs] = useState(initial?.launchArgs || '');
+  const [githubRepo, setGithubRepo] = useState(initial?.github?.repo || '');
+  const [backupUrl, setBackupUrl] = useState(initial?.backupUrl || '');
+  const [tagsText, setTagsText] = useState((initial?.tags || ['Fan Port']).join(', '));
+  const [coverColor, setCoverColor] = useState(initial?.coverColor || COVER_PRESETS[0]);
+  const [coverUrl, setCoverUrl] = useState(initial?.coverUrl || '');
+  const [notes, setNotes] = useState(initial?.notes || '');
+  const [paths, setPaths] = useState<PathMapping[]>(initial?.paths || []);
+  const [detectedExes, setDetectedExes] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!initial?.installDir) return;
+    window.mausteam
+      .scanDirectory(initial.installDir)
+      .then((scan) => setDetectedExes(scan.executables))
+      .catch(() => {});
+  }, [initial?.installDir]);
+
+  const handlePickInstallDir = async () => {
+    const picked = await window.mausteam.pickDirectory(installDir || defaultInstallDir);
+    if (!picked) return;
+    setInstallDir(picked);
+
+    const folderName = picked.split(/[\\/]/).filter(Boolean).pop() || '';
+    if (!name && folderName) {
+      setName(folderName);
+    }
+
+    const scan = await window.mausteam.scanDirectory(picked);
+    setDetectedExes(scan.executables);
+    if (scan.executables.length > 0) {
+      const currentExists = scan.executables.some(
+        (exe) => exe.toLowerCase() === executable.trim().toLowerCase()
+      );
+      if (!executable || !currentExists) {
+        setExecutable(scan.executables[0]);
+      }
+    }
+    if (paths.length === 0 && scan.suggestedPaths.length > 0) {
+      setPaths(scan.suggestedPaths);
+    }
+  };
+
+  const handlePickExe = async () => {
+    const picked = await window.mausteam.pickFile(
+      [{ name: 'Executável', extensions: ['exe', 'bat', 'cmd'] }],
+      installDir || defaultInstallDir
+    );
+    if (!picked) return;
+    if (installDir && picked.toLowerCase().startsWith(installDir.toLowerCase())) {
+      const rel = picked.slice(installDir.length).replace(/^[\\/]+/, '');
+      setExecutable(rel);
+    } else {
+      setExecutable(picked);
+    }
+  };
+
+  const handlePickCoverImage = async () => {
+    const picked = await window.mausteam.pickFile([
+      { name: 'Imagens', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif'] },
+    ]);
+    if (!picked) return;
+    const gameId = initial?.id || slugify(name || 'jogo');
+    try {
+      const savedUrl = await window.mausteam.setGameCoverFromFile(gameId, picked);
+      setCoverUrl(savedUrl);
+      setError('');
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleRemoveCover = async () => {
+    if (initial?.id && coverUrl.startsWith('mausteam-media://')) {
+      try {
+        await window.mausteam.removeGameCover(initial.id);
+      } catch {
+        // ignore
+      }
+    }
+    setCoverUrl('');
+  };
+
+  const addPathRow = (kind: PathKind) => {
+    const defaultTpl =
+      kind === 'save'
+        ? '{GAME_DIR}/SaveData'
+        : kind === 'config'
+          ? '{GAME_DIR}/config.ini'
+          : '{GAME_DIR}/mods';
+    const defaultLabel =
+      kind === 'save' ? 'Saves' : kind === 'config' ? 'Configurações' : 'Pasta de Mods';
+
+    setPaths((prev) => [
+      ...prev,
+      {
+        id: `${kind}-${Date.now()}-${prev.length}`,
+        label: defaultLabel,
+        kind,
+        template: defaultTpl,
+      },
+    ]);
+  };
+
+  const updatePathRow = (index: number, patch: Partial<PathMapping>) => {
+    setPaths((prev) => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)));
+  };
+
+  const removePathRow = (index: number) => {
+    setPaths((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      setError('Informe o nome do jogo.');
+      return;
+    }
+    if (!installDir.trim()) {
+      setError('Selecione a pasta onde o jogo está instalado.');
+      return;
+    }
+    if (!executable.trim()) {
+      setError('Informe o arquivo executável (.exe) do jogo.');
+      return;
+    }
+
+    setError('');
+    setSaving(true);
+    try {
+      const game: GameEntry = {
+        id: initial?.id || slugify(name),
+        name: name.trim(),
+        subtitle: subtitle.trim() || undefined,
+        description: initial?.description,
+        tags: tagsText
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
+        coverColor,
+        coverUrl: coverUrl.trim() || undefined,
+        installDir: installDir.trim(),
+        executable: executable.trim(),
+        launchArgs: launchArgs.trim() || undefined,
+        paths: paths.filter((p) => p.template.trim().length > 0),
+        github: githubRepo.trim()
+          ? {
+              ...(initial?.github || {}),
+              repo: githubRepo.trim(),
+            }
+          : undefined,
+        backupUrl: backupUrl.trim() || undefined,
+        playtimeSeconds: initial?.playtimeSeconds || 0,
+        lastPlayedAt: initial?.lastPlayedAt,
+        lastBackupAt: initial?.lastBackupAt,
+        createdAt: initial?.createdAt || new Date().toISOString(),
+        notes: notes.trim() || undefined,
+      };
+      await onSave(game);
+      onClose();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2 className="modal-title">
+            {initial?.id && initial.installDir ? 'Editar Jogo' : 'Adicionar Jogo à Biblioteca'}
+          </h2>
+          <button className="btn btn-ghost btn-sm" onClick={onClose} type="button">
+            <X size={18} />
+          </button>
+        </div>
+
+        <form className="form-grid" onSubmit={handleSubmit}>
+          <div>
+            <label className="field-label">Pasta do Jogo (ex.: C:\Jogos\Sonic Dream Team)</label>
+            <div className="input-with-btn">
+              <input
+                className="input"
+                value={installDir}
+                onChange={(e) => setInstallDir(e.target.value)}
+                placeholder="C:\Jogos\Sonic Dream Team"
+              />
+              <button className="btn" type="button" onClick={handlePickInstallDir}>
+                <FolderOpen size={15} /> Escolher & Escanear
+              </button>
+            </div>
+          </div>
+
+          <div className="form-row-2">
+            <div>
+              <label className="field-label">Nome do Jogo</label>
+              <input
+                className="input"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Sonic Dream Team"
+              />
+            </div>
+            <div>
+              <label className="field-label">Subtítulo / Origem</label>
+              <input
+                className="input"
+                value={subtitle}
+                onChange={(e) => setSubtitle(e.target.value)}
+                placeholder="Fan PC Port"
+              />
+            </div>
+          </div>
+
+          <div className="form-row-2">
+            <div>
+              <label className="field-label">Executável (.exe)</label>
+              <div className="input-with-btn">
+                <input
+                  className="input"
+                  value={executable}
+                  onChange={(e) => setExecutable(e.target.value)}
+                  placeholder="SonicDreamTeam.exe"
+                />
+                <button className="btn" type="button" onClick={handlePickExe}>
+                  <Search size={15} />
+                </button>
+              </div>
+              {detectedExes.length > 0 && (
+                <div className="helper-pills">
+                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Detectado na pasta:</span>
+                  {detectedExes.map((exe) => (
+                    <button
+                      key={exe}
+                      type="button"
+                      className="pill-btn"
+                      onClick={() => setExecutable(exe)}
+                    >
+                      {exe}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="field-label">Argumentos de Inicialização (opcional)</label>
+              <input
+                className="input"
+                value={launchArgs}
+                onChange={(e) => setLaunchArgs(e.target.value)}
+                placeholder="--fullscreen"
+              />
+            </div>
+          </div>
+
+          <div className="form-row-2">
+            <div>
+              <label className="field-label">Repositório GitHub (opcional, para atualizações)</label>
+              <input
+                className="input"
+                value={githubRepo}
+                onChange={(e) => setGithubRepo(e.target.value)}
+                placeholder="hedge-dev/UnleashedRecomp"
+              />
+            </div>
+            <div>
+              <label className="field-label">Tags (separadas por vírgula)</label>
+              <input
+                className="input"
+                value={tagsText}
+                onChange={(e) => setTagsText(e.target.value)}
+                placeholder="Sonic, PC Port, Local"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="field-label">
+              URL do Backup Completo do Jogo (.zip / Google Drive / MEGA / Dropbox / R2 — ideal para jogos grandes 5 GB+)
+            </label>
+            <input
+              className="input mono"
+              value={backupUrl}
+              onChange={(e) => setBackupUrl(e.target.value)}
+              placeholder="https://drive.google.com/file/d/... ou https://meu-servidor/sonic-unleashed.zip"
+            />
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 4 }}>
+              Fica salvo no Cofre (<span className="mono">profile.json</span>) ocupando apenas alguns bytes — no PC novo você baixa o jogo pronto sem precisar subir 9 GB no GitHub/OneDrive!
+            </div>
+          </div>
+
+          <div>
+            <label className="field-label">Foto / Capa do Projeto</label>
+            <div
+              className="game-card-cover"
+              style={{
+                ...getCoverStyle(coverColor, coverUrl),
+                height: 112,
+                borderRadius: 12,
+                marginBottom: 10,
+                border: '1px solid var(--border-strong)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                {coverUrl && (
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={handleRemoveCover}
+                  >
+                    <Trash2 size={13} /> Remover Foto
+                  </button>
+                )}
+              </div>
+              <div className="game-card-title">{name || 'Prévia da Capa'}</div>
+            </div>
+
+            <div className="input-with-btn" style={{ marginBottom: 10 }}>
+              <button type="button" className="btn btn-primary" onClick={handlePickCoverImage}>
+                <Image size={15} /> Escolher Foto do PC
+              </button>
+              <input
+                className="input"
+                value={coverUrl.startsWith('mausteam-media://') ? '' : coverUrl}
+                onChange={(e) => setCoverUrl(e.target.value)}
+                placeholder="...ou cole uma URL de imagem (https://...)"
+              />
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>Cor de fundo (fallback):</span>
+              {COVER_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setCoverColor(preset)}
+                  style={{
+                    width: 34,
+                    height: 20,
+                    borderRadius: 6,
+                    background: preset,
+                    border: coverColor === preset ? '2px solid white' : '1px solid rgba(255,255,255,0.2)',
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="panel-header" style={{ marginBottom: 8 }}>
+              <label className="field-label" style={{ marginBottom: 0 }}>
+                Caminhos de Saves, Configs e Mods (Portáveis)
+              </label>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button type="button" className="btn btn-sm" onClick={() => addPathRow('save')}>
+                  <Plus size={13} /> Save
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => addPathRow('config')}>
+                  <Plus size={13} /> Config
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => addPathRow('mod')}>
+                  <Plus size={13} /> Mods
+                </button>
+              </div>
+            </div>
+
+            <div className="helper-pills" style={{ marginBottom: 10 }}>
+              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Variáveis portáveis:</span>
+              {PLACEHOLDERS.map((ph) => (
+                <span key={ph} className="tag mono" style={{ fontSize: 11 }}>
+                  {ph}
+                </span>
+              ))}
+            </div>
+
+            {paths.length === 0 ? (
+              <div style={{ fontSize: 12.5, color: 'var(--text-muted)', padding: '10px 0' }}>
+                Nenhum caminho mapeado ainda. Adicione onde ficam os saves, configs e mods para ativar backup e portabilidade.
+              </div>
+            ) : (
+              <div className="list-stack">
+                {paths.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '95px 150px 1fr 34px',
+                      gap: 8,
+                      alignItems: 'center',
+                    }}
+                  >
+                    <select
+                      className="select"
+                      value={item.kind}
+                      onChange={(e) => updatePathRow(idx, { kind: e.target.value as PathKind })}
+                    >
+                      <option value="save">Save</option>
+                      <option value="config">Config</option>
+                      <option value="mod">Mods</option>
+                    </select>
+                    <input
+                      className="input"
+                      value={item.label}
+                      onChange={(e) => updatePathRow(idx, { label: e.target.value })}
+                      placeholder="Rótulo"
+                    />
+                    <input
+                      className="input mono"
+                      value={item.template}
+                      onChange={(e) => updatePathRow(idx, { template: e.target.value })}
+                      placeholder="{APPDATA}/MeuJogo/save"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={() => removePathRow(idx)}
+                      title="Remover"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className="field-label">Notas / Instruções do Port</label>
+            <textarea
+              className="textarea"
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Ex.: Requer controle XInput ou arquivos originais na primeira execução..."
+            />
+          </div>
+
+          {error && (
+            <div style={{ color: '#fca5a5', fontSize: 13, background: 'rgba(239,68,68,0.12)', padding: '8px 12px', borderRadius: 8 }}>
+              {error}
+            </div>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 6 }}>
+            <button type="button" className="btn" onClick={onClose}>
+              Cancelar
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={saving}>
+              {saving ? 'Salvando...' : 'Salvar Jogo'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

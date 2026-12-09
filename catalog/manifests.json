@@ -1,0 +1,224 @@
+[
+  {
+    "id": "sonic-unleashed-recomp",
+    "name": "Sonic Unleashed Recompiled",
+    "subtitle": "Recompilação nativa para PC (Xbox 360 → x64)",
+    "description": "Port nativo de Sonic Unleashed para PC via recompilação estática pela equipe Hedge-Dev, com suporte a 4K, 60+ FPS, ultrawide e mods.",
+    "tags": ["Sonic", "Recomp", "PC Port", "GitHub"],
+    "coverColor": "linear-gradient(135deg, #0b2a6f 0%, #1d63dc 48%, #f59e0b 100%)",
+    "githubRepo": "hedge-dev/UnleashedRecomp",
+    "assetPattern": "Windows.*\\.zip|win.*\\.zip",
+    "defaultExecutable": "UnleashedRecomp.exe",
+    "defaultFolderName": "Sonic Unleashed Recompiled",
+    "requiresOriginalAssets": true,
+    "setupNotes": "Na primeira execução, o jogo solicita os arquivos originais (ISO/conteúdo + DLCs/Title Update) do Xbox 360 para instalar os assets. Saves e config.toml ficam em %APPDATA%\\UnleashedRecomp (ou na pasta do jogo se existir um arquivo portable.txt).",
+    "paths": [
+      {
+        "id": "ur-save",
+        "label": "Saves do Unleashed Recomp",
+        "kind": "save",
+        "template": "{APPDATA}/UnleashedRecomp/save"
+      },
+      {
+        "id": "ur-mlsave",
+        "label": "Saves redirecionados (Hedge Mod Manager)",
+        "kind": "save",
+        "template": "{APPDATA}/UnleashedRecomp/mlsave"
+      },
+      {
+        "id": "ur-config",
+        "label": "Configurações (config.toml)",
+        "kind": "config",
+        "template": "{APPDATA}/UnleashedRecomp/config.toml"
+      },
+      {
+        "id": "ur-mods",
+        "label": "Pasta de Mods",
+        "kind": "mod",
+        "template": "{GAME_DIR}/mods"
+      }
+    ]
+  },
+  {
+    "id": "sonic-dream-team-pc",
+    "name": "Sonic Dream Team (Fan PC Port)",
+    "subtitle": "Project Dream PC (MelonLoader) — instalação local",
+    "description": "Perfil pré-configurado para a pasta 'Project Dream PC', sincronizando saves (PCSaveData), configs gráficas (pc_graphics.ini), preferências do MelonLoader (UserData) e mods.",
+    "tags": ["Sonic", "PC Port", "MelonLoader", "Local"],
+    "coverColor": "linear-gradient(135deg, #4c1d95 0%, #7c3aed 45%, #06b6d4 100%)",
+    "defaultExecutable": "ProjectDream.exe",
+    "defaultFolderName": "Sonic Dream Team\\Project Dream PC",
+    "setupNotes": "Selecione a subpasta 'Project Dream PC' (onde fica ProjectDream.exe, e não a pasta raiz do patcher). ATENÇÃO na aba Mods: NÃO desative 'GamePatches.dll', pois ele é parte essencial do port.",
+    "paths": [
+      {
+        "id": "sdt-save-main",
+        "label": "Save Principal (PrimaryHL_Default_Save_ID)",
+        "kind": "save",
+        "template": "{GAME_DIR}/PCSaveData/PrimaryHL_Default_Save_ID"
+      },
+      {
+        "id": "sdt-save-backup",
+        "label": "Backup do Save (PrimaryHL_Default_Save_ID-backup)",
+        "kind": "save",
+        "template": "{GAME_DIR}/PCSaveData/PrimaryHL_Default_Save_ID-backup"
+      },
+      {
+        "id": "sdt-save-icloud",
+        "label": "Progresso iCloud Emulado (icloud_kvs.txt)",
+        "kind": "save",
+        "template": "{GAME_DIR}/PCSaveData/icloud_kvs.txt"
+      },
+      {
+        "id": "sdt-save-achievements",
+        "label": "Conquistas (achievements.txt)",
+        "kind": "save",
+        "template": "{GAME_DIR}/PCSaveData/achievements.txt"
+      },
+      {
+        "id": "sdt-config-gfx",
+        "label": "Configuração Gráfica (pc_graphics.ini)",
+        "kind": "config",
+        "template": "{GAME_DIR}/PCSaveData/pc_graphics.ini"
+      },
+      {
+        "id": "sdt-config-userdata",
+        "label": "Configs do MelonLoader / Mods (UserData)",
+        "kind": "config",
+        "template": "{GAME_DIR}/UserData"
+      },
+      {
+        "id": "sdt-mods",
+        "label": "Pasta de Mods (MelonLoader)",
+        "kind": "mod",
+        "template": "{GAME_DIR}/Mods"
+      }
+    ]
+  },
+  {
+    "id": "ship-of-harkinian",
+    "name": "Ship of Harkinian",
+    "subtitle": "The Legend of Zelda: Ocarina of Time PC Port",
+    "description": "Port nativo de Ocarina of Time para PC com taxa de quadros desbloqueada, câmera livre, randomizer integrado e suporte a texturas/mods.",
+    "tags": ["Zelda", "PC Port", "GitHub"],
+    "coverColor": "linear-gradient(135deg, #064e3b 0%, #059669 55%, #fbbf24 100%)",
+    "githubRepo": "HarbourMasters/Shipwright",
+    "assetPattern": "Win64.*\\.zip|Windows.*\\.zip",
+    "defaultExecutable": "soh.exe",
+    "defaultFolderName": "Ship of Harkinian",
+    "requiresOriginalAssets": true,
+    "setupNotes": "Requer uma ROM legal de Ocarina of Time na primeira abertura para gerar o arquivo OTR.",
+    "paths": [
+      {
+        "id": "soh-save",
+        "label": "Saves (Save/)",
+        "kind": "save",
+        "template": "{GAME_DIR}/Save"
+      },
+      {
+        "id": "soh-config",
+        "label": "Configuração (shipofharkinian.json)",
+        "kind": "config",
+        "template": "{GAME_DIR}/shipofharkinian.json"
+      },
+      {
+        "id": "soh-mods",
+        "label": "Mods (.otr / .o2r)",
+        "kind": "mod",
+        "template": "{GAME_DIR}/mods"
+      }
+    ]
+  },
+  {
+    "id": "2ship2harkinian",
+    "name": "2Ship2Harkinian",
+    "subtitle": "The Legend of Zelda: Majora's Mask PC Port",
+    "description": "Port nativo de Majora's Mask para PC pelos criadores do Ship of Harkinian, com melhorias de qualidade de vida, widescreen e suporte a mods.",
+    "tags": ["Zelda", "PC Port", "GitHub"],
+    "coverColor": "linear-gradient(135deg, #3b0764 0%, #9333ea 50%, #e11d48 100%)",
+    "githubRepo": "HarbourMasters/2ship2harkinian",
+    "assetPattern": "Win64.*\\.zip|Windows.*\\.zip",
+    "defaultExecutable": "2s2h.exe",
+    "defaultFolderName": "2Ship2Harkinian",
+    "requiresOriginalAssets": true,
+    "setupNotes": "Requer uma ROM legal de Majora's Mask na primeira abertura para gerar os assets.",
+    "paths": [
+      {
+        "id": "2s2h-save",
+        "label": "Saves",
+        "kind": "save",
+        "template": "{GAME_DIR}/saves"
+      },
+      {
+        "id": "2s2h-config",
+        "label": "Configuração (2ship2harkinian.json)",
+        "kind": "config",
+        "template": "{GAME_DIR}/2ship2harkinian.json"
+      },
+      {
+        "id": "2s2h-mods",
+        "label": "Pasta de Mods",
+        "kind": "mod",
+        "template": "{GAME_DIR}/mods"
+      }
+    ]
+  },
+  {
+    "id": "sm64coopdx",
+    "name": "Super Mario 64 Coop DX",
+    "subtitle": "Port nativo de SM64 com Multiplayer Online & Lua Mods",
+    "description": "Versão aprimorada do port de Super Mario 64 para PC com coop online, personagens customizados e ecossistema enorme de mods em Lua.",
+    "tags": ["Mario", "Coop", "PC Port", "GitHub"],
+    "coverColor": "linear-gradient(135deg, #991b1b 0%, #dc2626 52%, #2563eb 100%)",
+    "githubRepo": "coop-deluxe/sm64coopdx",
+    "assetPattern": "Windows.*\\.zip|win.*\\.zip",
+    "defaultExecutable": "sm64coopdx.exe",
+    "defaultFolderName": "sm64coopdx",
+    "requiresOriginalAssets": true,
+    "setupNotes": "Saves e configs ficam geralmente em %APPDATA%\\sm64coopdx.",
+    "paths": [
+      {
+        "id": "sm64-save",
+        "label": "Saves (sm64_save_file.bin)",
+        "kind": "save",
+        "template": "{APPDATA}/sm64coopdx/sm64_save_file.bin"
+      },
+      {
+        "id": "sm64-config",
+        "label": "Configuração (sm64config.txt)",
+        "kind": "config",
+        "template": "{APPDATA}/sm64coopdx/sm64config.txt"
+      },
+      {
+        "id": "sm64-mods",
+        "label": "Mods Lua",
+        "kind": "mod",
+        "template": "{APPDATA}/sm64coopdx/mods"
+      }
+    ]
+  },
+  {
+    "id": "sonic-p06",
+    "name": "Sonic Project '06 (P-06)",
+    "subtitle": "Remake fan-made de Sonic the Hedgehog (2006) na Unity",
+    "description": "Remake completo feito por ChaosX reconstruindo Sonic '06 com física refinada, performance moderna e controles responsivos.",
+    "tags": ["Sonic", "Fan Game", "Local"],
+    "coverColor": "linear-gradient(135deg, #0f172a 0%, #0284c7 55%, #38bdf8 100%)",
+    "defaultExecutable": "Sonic the Hedgehog.exe",
+    "defaultFolderName": "Sonic P-06",
+    "setupNotes": "Importe a pasta extraída do P-06. Os saves e configs ficam no diretório LocalLow da Unity.",
+    "paths": [
+      {
+        "id": "p06-save",
+        "label": "Saves & Configs (Unity LocalLow)",
+        "kind": "save",
+        "template": "{USERPROFILE}/AppData/LocalLow/ChaosX/Sonic the Hedgehog"
+      },
+      {
+        "id": "p06-mods",
+        "label": "Mods / BepInEx Plugins",
+        "kind": "mod",
+        "template": "{GAME_DIR}/BepInEx/plugins"
+      }
+    ]
+  }
+]
