@@ -33,6 +33,8 @@ interface ParsedModIni {
   author?: string;
   version?: string;
   description?: string;
+  configSchemaFile?: string;
+  updateServer?: string;
 }
 
 function copyRecursive(src: string, dest: string): void {
@@ -100,6 +102,8 @@ export function parseModIni(modIniPath: string): ParsedModIni {
       else if (key === 'author' && !result.author) result.author = value;
       else if (key === 'version' && !result.version) result.version = value;
       else if (key === 'description' && !result.description) result.description = value.replace(/\\n/g, ' ');
+      else if (key === 'configschemafile' && !result.configSchemaFile) result.configSchemaFile = value;
+      else if (key === 'updateserver' && !result.updateServer) result.updateServer = value;
     }
     return result;
   } catch {
@@ -374,6 +378,12 @@ export function listMods(game: GameEntry, customEnv?: Partial<PathEnv>): {
         author: iniData.author,
         description: iniData.description,
         hasModIni,
+        configSchemaFile:
+          iniData.configSchemaFile &&
+          fs.existsSync(path.join(fullPath, iniData.configSchemaFile))
+            ? iniData.configSchemaFile
+            : undefined,
+        updateServer: iniData.updateServer,
         sourceUrl: meta?.sourceUrl,
         version: meta?.version || iniData.version,
         notes: meta?.notes,

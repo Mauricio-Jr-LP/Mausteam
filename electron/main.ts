@@ -32,6 +32,21 @@ import {
   pullVaultFromGitHub,
   pushVaultToGitHub,
 } from './services/gitSync';
+import {
+  checkModUpdates,
+  downloadHedgeModManager,
+  findHedgeModManagerExe,
+  getHedgeModEnvironmentStatus,
+  installHe2ModLoader,
+  installModFromUrl,
+  launchHedgeModManager,
+  loadModConfigSchema,
+  parseHedgeMmProtocolUrl,
+  removeHe2ModLoader,
+  saveModConfigValues,
+  setSaveRedirectionState,
+  updateModFromUpdateServer,
+} from './services/hedgemod';
 import { GameLauncher } from './services/launcher';
 import {
   applyModPreset,
@@ -83,9 +98,23 @@ import {
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
+let pendingHedgeMmUri: string | null = null;
 let store: AppStore;
 let isPortableMode = false;
 const launcher = new GameLauncher();
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, argv) => {
+    showMainWindow();
+    const uri = argv.find((a) => /^hedgemm:\/\//i.test(a));
+    if (uri && parseHedgeMmProtocolUrl(uri)) {
+      sendToRenderer('hedgemod:protocolUri', uri);
+    }
+  });
+}
 
 function resolveLocalDataDir(): { dataDir: string; portable: boolean } {
   const portableRoots = [
@@ -1200,6 +1229,102 @@ function registerIpcHandlers(): void {
     );
   });
 
+  // HedgeMod hybrid features (ConfigSchema, GameBanana/URL, UpdateServer, Save Redirection, HE2ModLoader, HMM)
+  ipcMain.handle('hedgemod:getEnvStatus', (_ev, gameId: string) => {
+    const game = store.getGame(gameId);
+    if (!game) throw new Error('Jogo não encontrado.');
+    const protoRegistered = app.isDefaultProtocolClient('hedgemm');
+    return getHedgeModEnvironmentStatus(
+      game,
+      store.getDataDir(),
+      protoRegistered,
+      store.getSettings().hmmExecutablePath
+    );
+  });
+
+  ipcMain.handle('hedgemod:loadModConfig', (_ev, gameId: string, modFileName: string) => {
+    const game = store.getGame(gameId);
+    if (!game) throw new Error('Jogo não encontrado.');
+    return loadModConfigSchema(game, modFileName);
+  });
+
+  ipcMain.handle(
+    'hedgemod:saveModConfig',
+    (
+      _ev,
+      gameId: string,
+      modFileName: string,
+      values: Record<string, Record<string, string | number | boolean>>
+    ) => {
+      const game = store.getGame(gameId);
+      if (!game) throw new Error('Jogo não encontrado.');
+      return saveModConfigValues(game, modFileName, values);
+    }
+  );
+
+  ipcMain.handle('hedgemod:installFromUrl', async (_ev, gameId: string, rawUrl: string) => {
+    const game = store.getGame(gameId);
+    if (!game) throw new Error('Jogo não encontrado.');
+    return installModFromUrl(game, rawUrl, (ev) => sendToRenderer('install:progress', ev));
+  });
+
+  ipcMain.handle('hedgemod:checkModUpdates', async (_ev, gameId: string) => {
+    const game = store.getGame(gameId);
+    if (!game) throw new Error('Jogo não encontrado.');
+    return checkModUpdates(game);
+  });
+
+  ipcMain.handle('hedgemod:updateMod', async (_ev, gameId: string, modFileName: string) => {
+    const game = store.getGame(gameId);
+    if (!game) throw new Error('Jogo não encontrado.');
+    return updateModFromUpdateServer(game, modFileName, (ev) => sendToRenderer('install:progress', ev));
+  });
+
+  ipcMain.handle('hedgemod:setSaveRedirection', (_ev, gameId: string, enabled: boolean) => {
+    const game = store.getGame(gameId);
+    if (!game) throw new Error('Jogo não encontrado.');
+    return setSaveRedirectionState(game, enabled);
+  });
+
+  ipcMain.handle('hedgemod:installHe2Loader', async (_ev, gameId: string) => {
+    const game = store.getGame(gameId);
+    if (!game) throw new Error('Jogo não encontrado.');
+    return installHe2ModLoader(game, (ev) => sendToRenderer('install:progress', ev));
+  });
+
+  ipcMain.handle('hedgemod:removeHe2Loader', (_ev, gameId: string) => {
+    const game = store.getGame(gameId);
+    if (!game) throw new Error('Jogo não encontrado.');
+    removeHe2ModLoader(game);
+  });
+
+  ipcMain.handle('hedgemod:registerProtocol', (_ev, enable: boolean) => {
+    if (enable) {
+      return app.setAsDefaultProtocolClient('hedgemm');
+    }
+    return app.removeAsDefaultProtocolClient('hedgemm');
+  });
+
+  ipcMain.handle('hedgemod:openOrDownloadHmm', async () => {
+    const existing = findHedgeModManagerExe(store.getDataDir(), store.getSettings().hmmExecutablePath);
+    if (existing) {
+      launchHedgeModManager(existing);
+      return { exePath: existing, downloaded: false };
+    }
+    const res = await downloadHedgeModManager(store.getDataDir(), (ev) =>
+      sendToRenderer('install:progress', ev)
+    );
+    store.updateSettings({ hmmExecutablePath: res.exePath });
+    launchHedgeModManager(res.exePath);
+    return { exePath: res.exePath, downloaded: true, version: res.version };
+  });
+
+  ipcMain.handle('hedgemod:consumePendingProtocolUri', () => {
+    const uri = pendingHedgeMmUri;
+    pendingHedgeMmUri = null;
+    return uri;
+  });
+
   // Online cover search & download to vault
   ipcMain.handle('covers:search', async (_ev, query: string) => {
     return searchOnlineCovers(query, store.getSettings().steamGridDbApiKey);
@@ -1520,6 +1645,10 @@ app.whenReady().then(() => {
   });
 
   registerIpcHandlers();
+  const initialUri = process.argv.find((a) => /^hedgemm:\/\//i.test(a));
+  if (initialUri && parseHedgeMmProtocolUrl(initialUri)) {
+    pendingHedgeMmUri = initialUri;
+  }
   createWindow();
   setupTray();
   applyStartWithWindows(store.getSettings().startWithWindows);

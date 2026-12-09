@@ -8,12 +8,15 @@ import type {
   GitHubReleaseInfo,
   GitSyncConfig,
   GitSyncStatus,
+  HedgeModEnvironmentStatus,
   InstalledGamesBundlePreview,
   InstallProgressEvent,
   MaupackPreview,
+  ModConfigLoaded,
   ModEntry,
   ModManagerMode,
   ModPreset,
+  ModUpdateCheckResult,
   PathMapping,
   ResolvedPathStatus,
   RunningGameEvent,
@@ -173,6 +176,30 @@ export interface MausteamBridge {
   reinstallModsFromLockfile(
     gameId: string
   ): Promise<{ installed: string[]; skipped: string[]; failed: Array<{ name: string; error: string }> }>;
+
+  getHedgeModEnvStatus(gameId: string): Promise<HedgeModEnvironmentStatus>;
+  loadModConfig(gameId: string, modFileName: string): Promise<ModConfigLoaded>;
+  saveModConfig(
+    gameId: string,
+    modFileName: string,
+    values: Record<string, Record<string, string | number | boolean>>
+  ): Promise<{ iniPath: string }>;
+  installModFromUrl(
+    gameId: string,
+    rawUrl: string
+  ): Promise<{ installedName: string; mods: ModEntry[]; mode: ModManagerMode }>;
+  checkModUpdates(gameId: string): Promise<ModUpdateCheckResult[]>;
+  updateModFromServer(
+    gameId: string,
+    modFileName: string
+  ): Promise<{ updatedFiles: number; deletedFiles: number }>;
+  setSaveRedirection(gameId: string, enabled: boolean): Promise<boolean>;
+  installHe2ModLoader(gameId: string): Promise<{ dllPath: string; version: string }>;
+  removeHe2ModLoader(gameId: string): Promise<void>;
+  registerHedgeMmProtocol(enable: boolean): Promise<boolean>;
+  openOrDownloadHmm(): Promise<{ exePath: string; downloaded: boolean; version?: string }>;
+  consumePendingHedgeMmUri(): Promise<string | null>;
+  onHedgeMmProtocolUri(callback: (uri: string) => void): () => void;
 
   searchOnlineCovers(query: string): Promise<CoverSearchResult[]>;
   setGameCoverFromUrl(gameId: string, imageUrl: string): Promise<string>;

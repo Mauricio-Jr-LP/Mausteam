@@ -20,6 +20,13 @@ import {
   pushVaultToGitHub,
 } from '../electron/services/gitSync';
 import {
+  getSaveRedirectionState,
+  loadModConfigSchema,
+  parseHedgeMmProtocolUrl,
+  saveModConfigValues,
+  setSaveRedirectionState,
+} from '../electron/services/hedgemod';
+import {
   applyModPreset,
   deleteMod,
   deleteModPreset,
@@ -651,5 +658,77 @@ describe('Mausteam core portability services', () => {
     expect(applied.find((m) => m.fileName === 'ModB')?.enabled).toBe(false);
 
     expect(deleteModPreset(game, presets[0].id, vaultDir)).toHaveLength(0);
+  });
+
+  it('parses HedgeMod ConfigSchema.json, saves config.ini, parses hedgemm:// URIs, and toggles Save Redirection', () => {
+    const root = makeTempDir('mausteam-hmm-v04-');
+    const modDir = path.join(root, 'mods', 'PhysicsOverhaul');
+    fs.mkdirSync(modDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(modDir, 'mod.ini'),
+      '[Desc]\nTitle="Physics Overhaul"\nVersion="1.2"\n[Main]\nConfigSchemaFile="Config.json"\nUpdateServer="https://example.com/mod"\n'
+    );
+    fs.writeFileSync(
+      path.join(modDir, 'Config.json'),
+      JSON.stringify({
+        IniFile: 'Config.ini',
+        Enums: {
+          PhysicsPreset: [
+            { DisplayName: 'Unleashed', Value: 'unleashed' },
+            { DisplayName: 'Generations', Value: 'gens' },
+          ],
+        },
+        Groups: [
+          {
+            Name: 'Settings',
+            DisplayName: 'General Settings',
+            Elements: [
+              { Name: 'EnableAirBoost', DisplayName: 'Air Boost', Type: 'bool', DefaultValue: true },
+              { Name: 'MaxSpeed', DisplayName: 'Max Speed', Type: 'int', DefaultValue: 90 },
+              { Name: 'Preset', DisplayName: 'Physics Preset', Type: 'PhysicsPreset', DefaultValue: 'unleashed' },
+            ],
+          },
+        ],
+      })
+    );
+
+    const game: GameEntry = {
+      id: 'sonic-unleashed-recomp',
+      name: 'Sonic Unleashed Recompiled',
+      tags: ['Sonic'],
+      coverColor: '#000',
+      installDir: root,
+      executable: 'UnleashedRecomp.exe',
+      paths: [{ id: 'ur-mods', label: 'Mods', kind: 'mod', template: '{GAME_DIR}/mods' }],
+      playtimeSeconds: 0,
+      createdAt: new Date().toISOString(),
+    };
+
+    const loaded = loadModConfigSchema(game, 'PhysicsOverhaul');
+    expect(loaded.modName).toBe('Physics Overhaul');
+    expect(loaded.values.Settings.EnableAirBoost).toBe(true);
+    expect(loaded.values.Settings.MaxSpeed).toBe(90);
+
+    saveModConfigValues(game, 'PhysicsOverhaul', {
+      Settings: { EnableAirBoost: false, MaxSpeed: 120, Preset: 'gens' },
+    });
+
+    const reloaded = loadModConfigSchema(game, 'PhysicsOverhaul');
+    expect(reloaded.values.Settings.EnableAirBoost).toBe(false);
+    expect(reloaded.values.Settings.MaxSpeed).toBe(120);
+    expect(reloaded.values.Settings.Preset).toBe('gens');
+
+    // Test hedgemm:// 1-click URI parser
+    const parsedUri = parseHedgeMmProtocolUrl('hedgemm://https://gamebanana.com/dl/999999,Mod,123456');
+    expect(parsedUri?.downloadUrl).toBe('https://gamebanana.com/dl/999999');
+    expect(parsedUri?.itemType).toBe('Mod');
+    expect(parsedUri?.itemId).toBe('123456');
+
+    // Test Save Redirection toggle in cpkredir.ini
+    expect(getSaveRedirectionState(game)).toBe(false);
+    setSaveRedirectionState(game, true);
+    expect(getSaveRedirectionState(game)).toBe(true);
+    setSaveRedirectionState(game, false);
+    expect(getSaveRedirectionState(game)).toBe(false);
   });
 });

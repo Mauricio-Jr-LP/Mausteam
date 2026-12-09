@@ -81,10 +81,63 @@ export interface ModEntry {
   author?: string;
   description?: string;
   hasModIni?: boolean;
+  configSchemaFile?: string;
+  updateServer?: string;
   sourceUrl?: string;
   version?: string;
   notes?: string;
   order: number;
+}
+
+export interface ModConfigSchemaElement {
+  Name: string;
+  DisplayName?: string;
+  Description?: string[];
+  Type: string;
+  DefaultValue?: string | number | boolean;
+  MinValue?: number;
+  MaxValue?: number;
+  Enum?: Record<string, string>;
+}
+
+export interface ModConfigSchemaGroup {
+  Name: string;
+  DisplayName?: string;
+  Elements: ModConfigSchemaElement[];
+}
+
+export interface ModConfigEnumOption {
+  DisplayName: string;
+  Value: string | number | boolean;
+  Description?: string[];
+}
+
+export interface ModConfigLoaded {
+  modFileName: string;
+  modName: string;
+  iniFile: string;
+  groups: ModConfigSchemaGroup[];
+  enums: Record<string, ModConfigEnumOption[]>;
+  values: Record<string, Record<string, string | number | boolean>>;
+}
+
+export interface ModUpdateCheckResult {
+  fileName: string;
+  modName: string;
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  updateServer: string;
+  changelog?: string;
+}
+
+export interface HedgeModEnvironmentStatus {
+  mode: ModManagerMode;
+  saveRedirectionEnabled: boolean;
+  loaderType: 'embedded' | 'he2-d3d11' | 'none';
+  loaderInstalled: boolean;
+  hmmExecutablePath: string | null;
+  protocolRegistered: boolean;
 }
 
 export interface ModPreset {
@@ -215,6 +268,7 @@ export interface AppSettings {
   minimizeToTray?: boolean;
   startWithWindows?: boolean;
   appUpdateRepo?: string;
+  hmmExecutablePath?: string;
   gitSync?: GitSyncConfig;
 }
 

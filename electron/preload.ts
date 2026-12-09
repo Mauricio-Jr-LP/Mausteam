@@ -115,6 +115,34 @@ const api = {
   reinstallModsFromLockfile: (gameId: string) =>
     ipcRenderer.invoke('mods:reinstallFromLockfile', gameId),
 
+  // HedgeMod hybrid features
+  getHedgeModEnvStatus: (gameId: string) => ipcRenderer.invoke('hedgemod:getEnvStatus', gameId),
+  loadModConfig: (gameId: string, modFileName: string) =>
+    ipcRenderer.invoke('hedgemod:loadModConfig', gameId, modFileName),
+  saveModConfig: (
+    gameId: string,
+    modFileName: string,
+    values: Record<string, Record<string, string | number | boolean>>
+  ) => ipcRenderer.invoke('hedgemod:saveModConfig', gameId, modFileName, values),
+  installModFromUrl: (gameId: string, rawUrl: string) =>
+    ipcRenderer.invoke('hedgemod:installFromUrl', gameId, rawUrl),
+  checkModUpdates: (gameId: string) => ipcRenderer.invoke('hedgemod:checkModUpdates', gameId),
+  updateModFromServer: (gameId: string, modFileName: string) =>
+    ipcRenderer.invoke('hedgemod:updateMod', gameId, modFileName),
+  setSaveRedirection: (gameId: string, enabled: boolean) =>
+    ipcRenderer.invoke('hedgemod:setSaveRedirection', gameId, enabled),
+  installHe2ModLoader: (gameId: string) => ipcRenderer.invoke('hedgemod:installHe2Loader', gameId),
+  removeHe2ModLoader: (gameId: string) => ipcRenderer.invoke('hedgemod:removeHe2Loader', gameId),
+  registerHedgeMmProtocol: (enable: boolean) =>
+    ipcRenderer.invoke('hedgemod:registerProtocol', enable),
+  openOrDownloadHmm: () => ipcRenderer.invoke('hedgemod:openOrDownloadHmm'),
+  consumePendingHedgeMmUri: () => ipcRenderer.invoke('hedgemod:consumePendingProtocolUri'),
+  onHedgeMmProtocolUri: (callback: (uri: string) => void) => {
+    const listener = (_ev: Electron.IpcRendererEvent, uri: string) => callback(uri);
+    ipcRenderer.on('hedgemod:protocolUri', listener);
+    return () => ipcRenderer.removeListener('hedgemod:protocolUri', listener);
+  },
+
   // Online covers & batch vault restore
   searchOnlineCovers: (query: string) => ipcRenderer.invoke('covers:search', query),
   setGameCoverFromUrl: (gameId: string, imageUrl: string) =>

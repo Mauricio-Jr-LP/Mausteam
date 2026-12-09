@@ -66,6 +66,9 @@ export default function App() {
   const [resolvingConflict, setResolvingConflict] = useState(false);
   const [installProgress, setInstallProgress] = useState<InstallProgressEvent | null>(null);
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
+  const [incomingHedgeUri, setIncomingHedgeUri] = useState<string | null>(null);
+  const [incomingTargetGameId, setIncomingTargetGameId] = useState<string>('');
+  const [installingHedgeUri, setInstallingHedgeUri] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   // Gamepad / Big Picture Mode
@@ -104,6 +107,18 @@ export default function App() {
       })
       .catch(() => {});
 
+    // Handle pending hedgemm:// 1-click GameBanana protocol URI
+    window.mausteam
+      .consumePendingHedgeMmUri()
+      .then((uri) => {
+        if (uri) setIncomingHedgeUri(uri);
+      })
+      .catch(() => {});
+
+    const offHedgeUri = window.mausteam.onHedgeMmProtocolUri((uri) => {
+      setIncomingHedgeUri(uri);
+    });
+
     const offRunning = window.mausteam.onRunningChanged((ev) => {
       setRunningIds((prev) => {
         const next = new Set(prev);
@@ -135,6 +150,7 @@ export default function App() {
     return () => {
       offRunning();
       offProgress();
+      offHedgeUri();
     };
   }, [refreshState, notify]);
 
@@ -732,6 +748,62 @@ export default function App() {
           onChoose={handleResolveConflict}
           onClose={() => setSaveConflict(null)}
         />
+      )}
+
+      {/* Incoming hedgemm:// 1-Click GameBanana Install Modal */}
+      {incomingHedgeUri && (
+        <div className="modal-backdrop" onClick={() => setIncomingHedgeUri(null)}>
+          <div className="modal" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2 className="modal-title">Instalação 1-Click do GameBanana (hedgemm://)</h2>
+            </div>
+            <p style={{ color: 'var(--text-secondary)', fontSize: 13, marginBottom: 12 }}>
+              Escolha em qual jogo da sua biblioteca deseja instalar este mod:
+            </p>
+            <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)', marginBottom: 14, wordBreak: 'break-all' }}>
+              {incomingHedgeUri}
+            </div>
+            <select
+              className="select"
+              style={{ marginBottom: 16 }}
+              value={incomingTargetGameId || games[0]?.id || ''}
+              onChange={(e) => setIncomingTargetGameId(e.target.value)}
+            >
+              {games.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <button className="btn" onClick={() => setIncomingHedgeUri(null)}>
+                Cancelar
+              </button>
+              <button
+                className="btn btn-primary"
+                disabled={installingHedgeUri || games.length === 0}
+                onClick={async () => {
+                  const targetId = incomingTargetGameId || games[0]?.id;
+                  if (!targetId) return;
+                  setInstallingHedgeUri(true);
+                  try {
+                    const res = await window.mausteam.installModFromUrl(targetId, incomingHedgeUri);
+                    setIncomingHedgeUri(null);
+                    setSelectedGameId(targetId);
+                    setNav('library');
+                    notify('success', `Mod "${res.installedName}" instalado via GameBanana 1-Click!`);
+                  } catch (err) {
+                    notify('error', (err as Error).message);
+                  } finally {
+                    setInstallingHedgeUri(false);
+                  }
+                }}
+              >
+                {installingHedgeUri ? 'Instalando...' : 'Instalar Mod'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Toasts & Download Progress */}

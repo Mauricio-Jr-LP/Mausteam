@@ -23,20 +23,26 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Sliders,
   Star,
   Trash2,
+  Wrench,
 } from 'lucide-react';
 import type {
   GameBuildMeta,
   GameEntry,
   GitHubReleaseInfo,
+  HedgeModEnvironmentStatus,
+  ModConfigLoaded,
   ModEntry,
   ModManagerMode,
   ModPreset,
+  ModUpdateCheckResult,
   ResolvedPathStatus,
   SnapshotMeta,
 } from '../../shared/types';
 import { formatBytes, formatDateTime, formatPlaytime, getCoverStyle } from '../utils/format';
+import { ModConfigModal } from './ModConfigModal';
 
 interface GameDetailProps {
   game: GameEntry;
@@ -81,6 +87,11 @@ export const GameDetail: React.FC<GameDetailProps> = ({
   });
   const [modPresets, setModPresets] = useState<ModPreset[]>([]);
   const [newPresetName, setNewPresetName] = useState('');
+  const [hedgeEnv, setHedgeEnv] = useState<HedgeModEnvironmentStatus | null>(null);
+  const [modUrlInput, setModUrlInput] = useState('');
+  const [modUpdates, setModUpdates] = useState<Record<string, ModUpdateCheckResult>>({});
+  const [checkingModUpdates, setCheckingModUpdates] = useState(false);
+  const [activeModConfig, setActiveModConfig] = useState<ModConfigLoaded | null>(null);
   const [editingMod, setEditingMod] = useState<string | null>(null);
   const [modUrlDraft, setModUrlDraft] = useState('');
   const [modVersionDraft, setModVersionDraft] = useState('');
@@ -104,18 +115,20 @@ export const GameDetail: React.FC<GameDetailProps> = ({
 
   const loadDetails = useCallback(async () => {
     try {
-      const [pathsRes, snapsRes, modsRes, buildRes, presetsRes] = await Promise.all([
+      const [pathsRes, snapsRes, modsRes, buildRes, presetsRes, hedgeRes] = await Promise.all([
         window.mausteam.inspectPaths(game.id),
         window.mausteam.listSnapshots(game.id),
         window.mausteam.listMods(game.id),
         window.mausteam.getGameBuildInfo(game.id),
         window.mausteam.listModPresets(game.id),
+        window.mausteam.getHedgeModEnvStatus(game.id),
       ]);
       setPathStatuses(pathsRes);
       setSnapshots(snapsRes);
       setModsState(modsRes);
       setBuildInfo(buildRes);
       setModPresets(presetsRes);
+      setHedgeEnv(hedgeRes);
     } catch (err) {
       onNotify('error', (err as Error).message);
     }
@@ -358,6 +371,150 @@ export const GameDetail: React.FC<GameDetailProps> = ({
         res.failed.length > 0 ? `, ${res.failed.length} com erro` : ''
       }.`;
       onNotify(res.failed.length > 0 ? 'info' : 'success', `Lockfile processado: ${summary}`);
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleInstallModFromUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!modUrlInput.trim()) return;
+    setBusy(true);
+    try {
+      const res = await window.mausteam.installModFromUrl(game.id, modUrlInput.trim());
+      setModUrlInput('');
+      setModsState((prev) => ({ ...prev, exists: true, mode: res.mode, mods: res.mods }));
+      await loadDetails();
+      onNotify('success', `Mod "${res.installedName}" baixado, instalado e ativado!`);
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOpenModConfig = async (fileName: string) => {
+    try {
+      const loaded = await window.mausteam.loadModConfig(game.id, fileName);
+      setActiveModConfig(loaded);
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    }
+  };
+
+  const handleSaveModConfig = async (
+    values: Record<string, Record<string, string | number | boolean>>
+  ) => {
+    if (!activeModConfig) return;
+    await window.mausteam.saveModConfig(game.id, activeModConfig.modFileName, values);
+    onNotify('success', `Configurações de "${activeModConfig.modName}" salvas em ${activeModConfig.iniFile}!`);
+  };
+
+  const handleCheckModUpdates = async () => {
+    setCheckingModUpdates(true);
+    try {
+      const list = await window.mausteam.checkModUpdates(game.id);
+      const map: Record<string, ModUpdateCheckResult> = {};
+      for (const item of list) map[item.fileName] = item;
+      setModUpdates(map);
+      const count = list.filter((i) => i.hasUpdate).length;
+      onNotify(
+        count > 0 ? 'info' : 'success',
+        count > 0
+          ? `${count} atualização(ões) de mod disponível(is)!`
+          : list.length === 0
+            ? 'Nenhum mod com UpdateServer configurado.'
+            : 'Todos os mods com UpdateServer estão atualizados!'
+      );
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setCheckingModUpdates(false);
+    }
+  };
+
+  const handleUpdateModFromServer = async (fileName: string) => {
+    setBusy(true);
+    try {
+      const res = await window.mausteam.updateModFromServer(game.id, fileName);
+      await loadDetails();
+      setModUpdates((prev) => {
+        const next = { ...prev };
+        delete next[fileName];
+        return next;
+      });
+      onNotify('success', `Mod atualizado (${res.updatedFiles} arquivo(s) baixado(s))!`);
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleSaveRedirection = async () => {
+    if (!hedgeEnv) return;
+    try {
+      const next = await window.mausteam.setSaveRedirection(game.id, !hedgeEnv.saveRedirectionEnabled);
+      setHedgeEnv((prev) => (prev ? { ...prev, saveRedirectionEnabled: next } : prev));
+      onNotify('info', `Save Redirection ${next ? 'ativado' : 'desativado'} no cpkredir.ini.`);
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    }
+  };
+
+  const handleInstallHe2Loader = async () => {
+    setBusy(true);
+    try {
+      const res = await window.mausteam.installHe2ModLoader(game.id);
+      await loadDetails();
+      onNotify('success', `HE2ModLoader (${res.version}) instalado em ${res.dllPath}!`);
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveHe2Loader = async () => {
+    if (!window.confirm('Remover d3d11.dll (HE2ModLoader) da pasta do jogo?')) return;
+    try {
+      await window.mausteam.removeHe2ModLoader(game.id);
+      await loadDetails();
+      onNotify('info', 'HE2ModLoader removido — jogo voltou ao modo vanilla.');
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    }
+  };
+
+  const handleToggleProtocol = async () => {
+    if (!hedgeEnv) return;
+    try {
+      const ok = await window.mausteam.registerHedgeMmProtocol(!hedgeEnv.protocolRegistered);
+      await loadDetails();
+      onNotify(
+        ok ? 'success' : 'info',
+        !hedgeEnv.protocolRegistered
+          ? 'Protocolo hedgemm:// registrado! Botões "1-Click Install" do GameBanana agora abrem no MauSteam.'
+          : 'Protocolo hedgemm:// desregistrado.'
+      );
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    }
+  };
+
+  const handleOpenHmm = async () => {
+    setBusy(true);
+    try {
+      const res = await window.mausteam.openOrDownloadHmm();
+      await loadDetails();
+      onNotify(
+        'success',
+        res.downloaded
+          ? `HedgeModManager (${res.version}) baixado e aberto para editar Codes!`
+          : 'Abrindo HedgeModManager (Codes / Codes.dll)...'
+      );
     } catch (err) {
       onNotify('error', (err as Error).message);
     } finally {
@@ -762,20 +919,78 @@ export const GameDetail: React.FC<GameDetailProps> = ({
             </div>
           </div>
 
-          {modsState.mode === 'hedgemod' && (
+          {modsState.mode === 'hedgemod' && hedgeEnv && (
             <div
               style={{
-                fontSize: 12.5,
-                color: '#a7f3d0',
-                background: 'rgba(16, 185, 129, 0.1)',
+                background: 'rgba(16, 185, 129, 0.08)',
                 border: '1px solid rgba(16, 185, 129, 0.28)',
-                borderRadius: 10,
-                padding: '9px 12px',
+                borderRadius: 12,
+                padding: '12px 14px',
                 marginBottom: 14,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
               }}
             >
-              Modo compatível com <strong>HedgeModManager</strong> ativo: ao instalar, ativar, desativar ou reordenar mods com <span className="mono">mod.ini</span>, o MauSteam gera automaticamente <span className="mono">mods/ModsDB.ini</span> e <span className="mono">cpkredir.ini</span> — você não precisa abrir o HedgeModManager!
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ fontSize: 12.5, color: '#a7f3d0' }}>
+                  <strong>Integração HedgeMod ativa</strong> — gera <span className="mono">ModsDB.ini</span> +{' '}
+                  <span className="mono">cpkredir.ini</span> automaticamente.
+                  {hedgeEnv.loaderType === 'embedded' && (
+                    <span className="tag tag-success" style={{ marginLeft: 8 }}>Loader Embutido</span>
+                  )}
+                  {hedgeEnv.loaderType === 'he2-d3d11' && (
+                    <span className={`tag ${hedgeEnv.loaderInstalled ? 'tag-success' : 'tag-warning'}`} style={{ marginLeft: 8 }}>
+                      {hedgeEnv.loaderInstalled ? 'HE2ModLoader (d3d11.dll) Instalado' : 'HE2ModLoader Não Instalado'}
+                    </span>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {hedgeEnv.loaderType === 'he2-d3d11' && (
+                    hedgeEnv.loaderInstalled ? (
+                      <button className="btn btn-danger btn-sm" disabled={busy} onClick={handleRemoveHe2Loader}>
+                        Remover Loader
+                      </button>
+                    ) : (
+                      <button className="btn btn-primary btn-sm" disabled={busy} onClick={handleInstallHe2Loader}>
+                        <Download size={13} /> Instalar HE2ModLoader (d3d11.dll)
+                      </button>
+                    )
+                  )}
+                  <button className="btn btn-sm" disabled={checkingModUpdates} onClick={handleCheckModUpdates}>
+                    <RefreshCw size={13} /> {checkingModUpdates ? 'Checando...' : 'Atualizar Mods (UpdateServer)'}
+                  </button>
+                  <button className="btn btn-sm" onClick={handleToggleSaveRedirection}>
+                    Save Redirection: <strong>{hedgeEnv.saveRedirectionEnabled ? 'ON' : 'OFF'}</strong>
+                  </button>
+                  <button className="btn btn-sm" onClick={handleToggleProtocol}>
+                    1-Click GameBanana: <strong>{hedgeEnv.protocolRegistered ? 'ON' : 'OFF'}</strong>
+                  </button>
+                  <button className="btn btn-sm" disabled={busy} onClick={handleOpenHmm} title="Abre o HedgeModManager para compilar Codes C# (Codes.dll)">
+                    <Wrench size={13} /> {hedgeEnv.hmmExecutablePath ? 'Abrir HMM (Codes)' : 'Baixar HMM (Codes)'}
+                  </button>
+                </div>
+              </div>
             </div>
+          )}
+
+          {/* Install Mod via URL (GameBanana / GitHub / Direct) */}
+          {modsState.modsDir && (
+            <form
+              onSubmit={handleInstallModFromUrl}
+              style={{ display: 'flex', gap: 8, marginBottom: 14 }}
+            >
+              <input
+                className="input"
+                value={modUrlInput}
+                onChange={(e) => setModUrlInput(e.target.value)}
+                placeholder="Instalar mod via URL — cole link do GameBanana (https://gamebanana.com/mods/...), GitHub ou .zip direto"
+              />
+              <button className="btn btn-primary btn-sm" type="submit" disabled={busy || !modUrlInput.trim()}>
+                <Download size={14} /> Instalar da URL
+              </button>
+            </form>
           )}
 
           {/* Mod Presets Bar */}
@@ -919,7 +1134,26 @@ export const GameDetail: React.FC<GameDetailProps> = ({
                         </div>
                       </div>
 
-                      <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                      <div style={{ display: 'flex', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
+                        {modUpdates[mod.fileName]?.hasUpdate && (
+                          <button
+                            className="btn btn-primary btn-sm"
+                            disabled={busy}
+                            onClick={() => handleUpdateModFromServer(mod.fileName)}
+                            title={`Atualizar para v${modUpdates[mod.fileName].latestVersion}`}
+                          >
+                            <Download size={13} /> v{modUpdates[mod.fileName].latestVersion}
+                          </button>
+                        )}
+                        {mod.configSchemaFile && (
+                          <button
+                            className="btn btn-sm"
+                            onClick={() => handleOpenModConfig(mod.fileName)}
+                            title="Configurar opções deste mod (ConfigSchema)"
+                          >
+                            <Sliders size={13} /> Configurar
+                          </button>
+                        )}
                         <button
                           className="btn btn-sm"
                           disabled={idx === 0}
@@ -1231,6 +1465,14 @@ export const GameDetail: React.FC<GameDetailProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {/* Mod ConfigSchema Visual Modal */}
+      {activeModConfig && (
+        <ModConfigModal
+          config={activeModConfig}
+          onSave={handleSaveModConfig}
+          onClose={() => setActiveModConfig(null)}
+        />
       )}
     </div>
   );
