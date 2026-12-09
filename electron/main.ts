@@ -103,9 +103,14 @@ let store: AppStore;
 let isPortableMode = false;
 const launcher = new GameLauncher();
 
+// Avoid GPU cache file lock warnings when dev instance runs alongside a tray/installed instance
+if (process.env.VITE_DEV_SERVER_URL) {
+  app.setPath('sessionData', path.join(app.getPath('temp'), 'mausteam-dev-session'));
+}
+
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
-  app.quit();
+  app.exit(0);
 } else {
   app.on('second-instance', (_event, argv) => {
     showMainWindow();

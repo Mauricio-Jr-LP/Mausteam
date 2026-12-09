@@ -72,24 +72,39 @@ export async function fetchRemoteCatalog(params: {
 
 /**
  * Checks GitHub Releases of MauSteam itself for a newer version.
+ * Returns `hasUpdate: false` cleanly if no release has been published yet (404).
  */
 export async function checkAppUpdate(repo: string, currentVersion: string): Promise<AppUpdateInfo> {
-  const release = await fetchLatestGitHubRelease(repo);
-  const hasUpdate = compareSemver(release.tagName, currentVersion) > 0;
-  const setupAsset =
-    release.assets.find((a) => /setup.*\.exe$/i.test(a.name)) ||
-    release.assets.find((a) => /portable.*\.exe$/i.test(a.name)) ||
-    pickRecommendedWindowsAsset(release.assets);
+  const cleanedRepo = repo.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/, '');
+  try {
+    const release = await fetchLatestGitHubRelease(cleanedRepo);
+    const hasUpdate = compareSemver(release.tagName, currentVersion) > 0;
+    const setupAsset =
+      release.assets.find((a) => /setup.*\.exe$/i.test(a.name)) ||
+      release.assets.find((a) => /portable.*\.exe$/i.test(a.name)) ||
+      pickRecommendedWindowsAsset(release.assets);
 
-  return {
-    currentVersion,
-    latestVersion: release.tagName,
-    hasUpdate,
-    releaseUrl: release.htmlUrl,
-    downloadUrl: setupAsset?.downloadUrl,
-    assetName: setupAsset?.name,
-    notes: release.body,
-  };
+    return {
+      currentVersion,
+      latestVersion: release.tagName,
+      hasUpdate,
+      releaseUrl: release.htmlUrl,
+      downloadUrl: setupAsset?.downloadUrl,
+      assetName: setupAsset?.name,
+      notes: release.body,
+    };
+  } catch (err) {
+    const msg = (err as Error).message || '';
+    if (msg.includes('Nenhuma release encontrada') || msg.includes('404')) {
+      return {
+        currentVersion,
+        latestVersion: currentVersion,
+        hasUpdate: false,
+        releaseUrl: `https://github.com/${cleanedRepo}/releases`,
+      };
+    }
+    throw err;
+  }
 }
 
 export async function downloadFileStreaming(
