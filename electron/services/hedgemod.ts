@@ -29,7 +29,104 @@ import type { PathEnv } from './paths';
 // 1. ConfigSchema.json Reader & INI Writer (HedgeModManager spec)
 // ============================================================
 
-function parseIniSections(filePath: string): Record<string, Record<string, string>> {
+/**
+ * Parses lenient JSON / JSONC used by HedgeModManager (Newtonsoft.Json):
+ * strips UTF-8 BOM, // and /* comments outside strings, raw control chars inside strings,
+ * and trailing commas before ] or }.
+ */
+export function parseLenientJson<T = unknown>(rawText: string): T {
+  const input = rawText.replace(/^\uFEFF/, '');
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  let i = 0;
+
+  while (i < input.length) {
+    const ch = input[i];
+    const next = input[i + 1];
+
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === '\\') {
+        out += ch;
+        escaped = true;
+      } else if (ch === '"') {
+        out += ch;
+        inString = false;
+      } else if (ch === '\r') {
+        // skip raw CR inside string
+      } else if (ch === '\n') {
+        out += '\\n';
+      } else if (ch === '\t') {
+        out += '\\t';
+      } else {
+        out += ch;
+      }
+      i += 1;
+      continue;
+    }
+
+    // Outside string: handle comments
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < input.length && input[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < input.length && !(input[i] === '*' && input[i + 1] === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  // Strip trailing commas outside strings (safe pass respecting strings)
+  let cleaned = '';
+  inString = false;
+  escaped = false;
+  for (let j = 0; j < out.length; j += 1) {
+    const ch = out[j];
+    if (inString) {
+      cleaned += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let k = j + 1;
+      while (k < out.length && /\s/.test(out[k])) k += 1;
+      if (out[k] === ']' || out[k] === '}') {
+        continue; // skip trailing comma
+      }
+    }
+    cleaned += ch;
+  }
+
+  return JSON.parse(cleaned) as T;
+}
+
+function parseIniSections(
+  filePath: string,
+  preserveRawValues = false
+): Record<string, Record<string, string>> {
   const result: Record<string, Record<string, string>> = {};
   if (!fs.existsSync(filePath)) return result;
 
@@ -47,7 +144,7 @@ function parseIniSections(filePath: string): Record<string, Record<string, strin
     if (eq < 0) continue;
     const key = trimmed.slice(0, eq).trim();
     let val = trimmed.slice(eq + 1).trim();
-    if (val.startsWith('"') && val.endsWith('"') && val.length >= 2) {
+    if (!preserveRawValues && val.startsWith('"') && val.endsWith('"') && val.length >= 2) {
       val = val.slice(1, -1);
     }
     if (!result[currentSection]) result[currentSection] = {};
@@ -99,11 +196,11 @@ export function loadModConfigSchema(
     throw new Error(`Arquivo de schema não encontrado: ${modIni.configSchemaFile}`);
   }
 
-  const rawSchema = JSON.parse(fs.readFileSync(schemaPath, 'utf-8')) as {
+  const rawSchema = parseLenientJson<{
     IniFile?: string;
     Groups?: ModConfigSchemaGroup[];
     Enums?: Record<string, ModConfigEnumOption[]>;
-  };
+  }>(fs.readFileSync(schemaPath, 'utf-8'));
 
   const iniFile = rawSchema.IniFile || 'config.ini';
   const iniPath = path.join(modDir, iniFile);
@@ -129,7 +226,15 @@ export function loadModConfigSchema(
     values[group.Name] = {};
     const sectionValues = existingIni[group.Name] || {};
     for (const el of group.Elements) {
-      values[group.Name][el.Name] = coerceValue(sectionValues[el.Name], el.Type, el.DefaultValue);
+      let resolvedVal = coerceValue(sectionValues[el.Name], el.Type, el.DefaultValue);
+      const rootEnum = enums[el.Type];
+      if (rootEnum && rootEnum.length > 0) {
+        const match = rootEnum.find((o) => String(o.Value) === String(resolvedVal));
+        if (!match) {
+          resolvedVal = rootEnum[0].Value;
+        }
+      }
+      values[group.Name][el.Name] = resolvedVal;
     }
   }
 
@@ -153,8 +258,8 @@ export function saveModConfigValues(
   const modsDir = getPrimaryModsDir(game, customEnv)!;
   const iniPath = path.join(modsDir, modFileName, loaded.iniFile);
 
-  // Preserve any existing sections/keys not in the schema (especially if IniFile is mod.ini)
-  const existing = parseIniSections(iniPath);
+  // Preserve any existing sections/keys and their original quoting (important when IniFile is mod.ini)
+  const existing = parseIniSections(iniPath, true);
   for (const [section, keys] of Object.entries(values)) {
     if (!existing[section]) existing[section] = {};
     for (const [key, val] of Object.entries(keys)) {

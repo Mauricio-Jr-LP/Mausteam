@@ -24,6 +24,7 @@ import {
   getSaveRedirectionState,
   loadModConfigSchema,
   parseHedgeMmProtocolUrl,
+  parseLenientJson,
   saveModConfigValues,
   setSaveRedirectionState,
 } from '../electron/services/hedgemod';
@@ -724,6 +725,13 @@ describe('Mausteam core portability services', () => {
     expect(parsedUri?.downloadUrl).toBe('https://gamebanana.com/dl/999999');
     expect(parsedUri?.itemType).toBe('Mod');
     expect(parsedUri?.itemId).toBe('123456');
+
+    // Test lenient JSONC parser (trailing commas, comments, BOM, URLs inside strings)
+    const lenient = parseLenientJson<{ Groups: Array<{ Name: string; Url: string }> }>(
+      '\uFEFF{\n  // comment\n  "Groups": [\n    { "Name": "Main", "Url": "https://example.com/a", },\n  ],\n}'
+    );
+    expect(lenient.Groups[0].Name).toBe('Main');
+    expect(lenient.Groups[0].Url).toBe('https://example.com/a');
 
     // Test Save Redirection toggle in cpkredir.ini
     expect(getSaveRedirectionState(game)).toBe(false);
