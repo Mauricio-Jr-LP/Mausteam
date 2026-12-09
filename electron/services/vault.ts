@@ -324,6 +324,8 @@ export function writePortableGameProfile(vaultDir: string, game: GameEntry): voi
     launchArgs: game.launchArgs,
     paths: game.paths,
     github: game.github,
+    gameBananaGameId: game.gameBananaGameId || existing?.gameBananaGameId,
+    gameBananaGameName: game.gameBananaGameName || existing?.gameBananaGameName,
     backupUrl: game.backupUrl || existing?.backupUrl,
     notes: game.notes,
     playtimeSeconds: maxPlaytime,

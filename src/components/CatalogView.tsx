@@ -267,6 +267,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                         github: item.githubRepo
                           ? { repo: item.githubRepo, assetPattern: item.assetPattern }
                           : undefined,
+                        gameBananaGameId: item.gameBananaGameId,
                         notes: item.setupNotes,
                       })
                     }

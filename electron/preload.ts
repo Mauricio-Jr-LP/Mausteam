@@ -143,6 +143,19 @@ const api = {
     return () => ipcRenderer.removeListener('hedgemod:protocolUri', listener);
   },
 
+  // GameBanana Mod Browser
+  browseGameBananaMods: (
+    gameId: string,
+    options?: {
+      searchQuery?: string;
+      sort?: 'default' | 'new' | 'updated';
+      page?: number;
+      overrideGameId?: number;
+      overrideGameName?: string;
+    }
+  ) => ipcRenderer.invoke('gamebanana:browseMods', gameId, options),
+  searchGameBananaGames: (query: string) => ipcRenderer.invoke('gamebanana:searchGames', query),
+
   // Online covers & batch vault restore
   searchOnlineCovers: (query: string) => ipcRenderer.invoke('covers:search', query),
   setGameCoverFromUrl: (gameId: string, imageUrl: string) =>

@@ -42,6 +42,7 @@ import type {
   SnapshotMeta,
 } from '../../shared/types';
 import { formatBytes, formatDateTime, formatPlaytime, getCoverStyle } from '../utils/format';
+import { GameBananaBrowser } from './GameBananaBrowser';
 import { ModConfigModal } from './ModConfigModal';
 
 interface GameDetailProps {
@@ -72,6 +73,7 @@ export const GameDetail: React.FC<GameDetailProps> = ({
   onNotify,
 }) => {
   const [tab, setTab] = useState<DetailTab>('saves');
+  const [modsSubTab, setModsSubTab] = useState<'installed' | 'browse'>('installed');
   const [pathStatuses, setPathStatuses] = useState<ResolvedPathStatus[]>([]);
   const [snapshots, setSnapshots] = useState<SnapshotMeta[]>([]);
   const [modsState, setModsState] = useState<{
@@ -897,7 +899,21 @@ export const GameDetail: React.FC<GameDetailProps> = ({
               </div>
             </div>
             <div className="toolbar">
-              {modsState.modsDir && (
+              <div style={{ display: 'inline-flex', gap: 4, background: 'rgba(11,15,23,0.65)', padding: 3, borderRadius: 10, border: '1px solid var(--border)' }}>
+                <button
+                  className={`btn btn-sm ${modsSubTab === 'installed' ? 'btn-primary' : 'btn-ghost'}`}
+                  onClick={() => setModsSubTab('installed')}
+                >
+                  Instalados ({modsState.mods.length})
+                </button>
+                <button
+                  className={`btn btn-sm ${modsSubTab === 'browse' ? 'btn-primary' : 'btn-ghost'}`}
+                  onClick={() => setModsSubTab('browse')}
+                >
+                  🍌 Explorar GameBanana
+                </button>
+              </div>
+              {modsSubTab === 'installed' && modsState.modsDir && (
                 <>
                   <button className="btn btn-primary btn-sm" disabled={busy} onClick={handleInstallModFile}>
                     <Plus size={14} /> Adicionar Mod (.zip/.rar/.dll)
@@ -913,11 +929,31 @@ export const GameDetail: React.FC<GameDetailProps> = ({
                   </button>
                 </>
               )}
-              <button className="btn btn-sm" onClick={loadDetails}>
-                <RefreshCw size={14} /> Re-escanear
-              </button>
+              {modsSubTab === 'installed' && (
+                <button className="btn btn-sm" onClick={loadDetails}>
+                  <RefreshCw size={14} /> Re-escanear
+                </button>
+              )}
             </div>
           </div>
+
+          {modsSubTab === 'browse' ? (
+            !modsState.modsDir ? (
+              <p style={{ color: 'var(--text-secondary)' }}>
+                Configure primeiro um caminho do tipo <strong>Mods</strong> clicando em <strong>Editar</strong> para poder instalar mods direto do GameBanana.
+              </p>
+            ) : (
+              <GameBananaBrowser
+                game={game}
+                installedMods={modsState.mods}
+                onModInstalled={async () => {
+                  await Promise.all([loadDetails(), onRefreshState()]);
+                }}
+                onNotify={onNotify}
+              />
+            )
+          ) : (
+          <>
 
           {modsState.mode === 'hedgemod' && hedgeEnv && (
             <div
@@ -1226,6 +1262,8 @@ export const GameDetail: React.FC<GameDetailProps> = ({
                 );
               })}
             </div>
+          )}
+          </>
           )}
         </div>
       )}

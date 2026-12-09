@@ -40,6 +40,9 @@ export interface GameEntry {
   launchArgs?: string;
   paths: PathMapping[];
   github?: GitHubSource;
+  /** Optional GameBanana Game ID for automatic mod browsing (auto-detected if unset) */
+  gameBananaGameId?: number;
+  gameBananaGameName?: string;
   /** External backup URL for large games (direct .zip, Google Drive, MEGA, Dropbox, R2, etc.) */
   backupUrl?: string;
   playtimeSeconds: number;
@@ -60,6 +63,7 @@ export interface CatalogManifest {
   coverColor: string;
   managementMode?: GameManagementMode;
   githubRepo?: string;
+  gameBananaGameId?: number;
   assetPattern?: string;
   defaultExecutable?: string;
   defaultProcessName?: string;
@@ -319,6 +323,34 @@ export interface CoverSearchResult {
   imageUrl: string;
   thumbUrl?: string;
   source: 'steam' | 'steamgriddb';
+}
+
+export interface GameBananaGameMatch {
+  id: number;
+  name: string;
+  iconUrl?: string;
+  submissionCount?: number;
+}
+
+export interface GameBananaModItem {
+  id: number;
+  name: string;
+  profileUrl: string;
+  author: string;
+  thumbUrl?: string;
+  likesCount: number;
+  viewsCount: number;
+  category?: string;
+  dateAdded?: number;
+}
+
+export interface GameBananaBrowseResult {
+  game: GameBananaGameMatch | null;
+  candidates: GameBananaGameMatch[];
+  mods: GameBananaModItem[];
+  page: number;
+  totalCount: number;
+  isComplete: boolean;
 }
 
 export interface InstallProgressEvent {

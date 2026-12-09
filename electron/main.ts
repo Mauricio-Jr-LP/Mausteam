@@ -26,6 +26,7 @@ import {
   fetchLatestGitHubRelease,
   pickRecommendedWindowsAsset,
 } from './services/github';
+import { browseGameBananaMods, searchGameBananaGames } from './services/gamebanana';
 import {
   getGitSyncStatus,
   initOrConnectGitVault,
@@ -1328,6 +1329,56 @@ function registerIpcHandlers(): void {
     const uri = pendingHedgeMmUri;
     pendingHedgeMmUri = null;
     return uri;
+  });
+
+  // GameBanana integrated Mod Browser
+  ipcMain.handle(
+    'gamebanana:browseMods',
+    async (
+      _ev,
+      gameId: string,
+      options?: {
+        searchQuery?: string;
+        sort?: 'default' | 'new' | 'updated';
+        page?: number;
+        overrideGameId?: number;
+        overrideGameName?: string;
+      }
+    ) => {
+      const game = store.getGame(gameId);
+      if (!game) throw new Error('Jogo não encontrado.');
+      const res = await browseGameBananaMods({
+        game,
+        searchQuery: options?.searchQuery,
+        sort: options?.sort,
+        page: options?.page,
+        overrideGameId: options?.overrideGameId,
+        overrideGameName: options?.overrideGameName,
+      });
+
+      // Persist detected or chosen GameBanana Game ID so future loads are instant
+      if (
+        res.game &&
+        (game.gameBananaGameId !== res.game.id || game.gameBananaGameName !== res.game.name)
+      ) {
+        const updated = store.upsertGame({
+          ...game,
+          gameBananaGameId: res.game.id,
+          gameBananaGameName: res.game.name,
+        });
+        try {
+          writePortableGameProfile(store.getSettings().vaultDir, updated);
+        } catch {
+          // ignore
+        }
+      }
+
+      return res;
+    }
+  );
+
+  ipcMain.handle('gamebanana:searchGames', async (_ev, query: string) => {
+    return searchGameBananaGames(query);
   });
 
   // Online cover search & download to vault

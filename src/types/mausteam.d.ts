@@ -3,6 +3,8 @@ import type {
   AppUpdateInfo,
   CatalogManifest,
   CoverSearchResult,
+  GameBananaBrowseResult,
+  GameBananaGameMatch,
   GameBuildMeta,
   GameEntry,
   GitHubReleaseInfo,
@@ -200,6 +202,18 @@ export interface MausteamBridge {
   openOrDownloadHmm(): Promise<{ exePath: string; downloaded: boolean; version?: string }>;
   consumePendingHedgeMmUri(): Promise<string | null>;
   onHedgeMmProtocolUri(callback: (uri: string) => void): () => void;
+
+  browseGameBananaMods(
+    gameId: string,
+    options?: {
+      searchQuery?: string;
+      sort?: 'default' | 'new' | 'updated';
+      page?: number;
+      overrideGameId?: number;
+      overrideGameName?: string;
+    }
+  ): Promise<GameBananaBrowseResult>;
+  searchGameBananaGames(query: string): Promise<GameBananaGameMatch[]>;
 
   searchOnlineCovers(query: string): Promise<CoverSearchResult[]>;
   setGameCoverFromUrl(gameId: string, imageUrl: string): Promise<string>;

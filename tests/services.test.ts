@@ -19,6 +19,7 @@ import {
   pullVaultFromGitHub,
   pushVaultToGitHub,
 } from '../electron/services/gitSync';
+import { resolveGameBananaGame } from '../electron/services/gamebanana';
 import {
   getSaveRedirectionState,
   loadModConfigSchema,
@@ -730,5 +731,31 @@ describe('Mausteam core portability services', () => {
     expect(getSaveRedirectionState(game)).toBe(true);
     setSaveRedirectionState(game, false);
     expect(getSaveRedirectionState(game)).toBe(false);
+  });
+
+  it('auto-resolves GameBanana Game IDs for Unleashed Recompiled, Dream Team, Project Hero and Frontiers', async () => {
+    const makeGame = (id: string, name: string): GameEntry => ({
+      id,
+      name,
+      tags: ['Sonic'],
+      coverColor: '#000',
+      installDir: '',
+      executable: '',
+      paths: [],
+      playtimeSeconds: 0,
+      createdAt: new Date().toISOString(),
+    });
+
+    const r1 = await resolveGameBananaGame(makeGame('sonic-unleashed-recomp', 'Sonic Unleashed Recompiled'));
+    expect(r1.match?.id).toBe(21975);
+
+    const r2 = await resolveGameBananaGame(makeGame('sonic-dream-team', 'Sonic Dream Team'));
+    expect(r2.match?.id).toBe(19659);
+
+    const r3 = await resolveGameBananaGame(makeGame('sonic-project-hero', 'Sonic Project Hero'));
+    expect(r3.match?.id).toBe(25566);
+
+    const r4 = await resolveGameBananaGame(makeGame('sonic-frontiers-steam', 'Sonic Frontiers'));
+    expect(r4.match?.id).toBe(15779);
   });
 });
