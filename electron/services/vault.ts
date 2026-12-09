@@ -1,5 +1,6 @@
 import AdmZip from 'adm-zip';
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,12 +13,20 @@ import type {
   ModsLockfile,
   PathKind,
   PortableHubMetadata,
+  SaveConflictInfo,
   SnapshotMeta,
   SnapshotReason,
   VaultGameSummary,
 } from '../../shared/types';
 import { listMods, writeModsLockfile } from './mods';
-import { getDefaultPathEnv, measurePath, resolvePathTemplate, type PathEnv } from './paths';
+import {
+  exportRegistryKey,
+  getDefaultPathEnv,
+  importRegistryFile,
+  measurePath,
+  resolvePathTemplate,
+  type PathEnv,
+} from './paths';
 
 interface SnapshotManifestFile {
   meta: SnapshotMeta;
@@ -305,10 +314,13 @@ export function writePortableGameProfile(vaultDir: string, game: GameEntry): voi
     subtitle: game.subtitle,
     description: game.description,
     tags: game.tags,
+    favorite: game.favorite,
+    collections: game.collections,
     coverColor: game.coverColor,
     coverUrl: game.coverUrl || existing?.coverUrl,
     managementMode: game.managementMode || existing?.managementMode,
     executable: game.executable,
+    processName: game.processName || existing?.processName,
     launchArgs: game.launchArgs,
     paths: game.paths,
     github: game.github,
@@ -359,6 +371,8 @@ export function writePortableHubMetadata(
       lastPlayedAt: pickNewerIso(game.lastPlayedAt, prev?.lastPlayedAt),
       lastBackupAt: pickNewerIso(game.lastBackupAt, prev?.lastBackupAt),
       createdAt: prev?.createdAt || game.createdAt,
+      favorite: game.favorite ?? prev?.favorite,
+      collections: game.collections && game.collections.length > 0 ? game.collections : prev?.collections,
     };
   }
 
@@ -477,6 +491,107 @@ export function readPortableGameProfile(vaultDir: string, gameId: string): Parti
   }
 }
 
+function hashDirectoryInto(hash: crypto.Hash, rootDir: string, currentDir: string): {
+  filesCount: number;
+  totalBytes: number;
+  latestMtimeMs: number;
+} {
+  let filesCount = 0;
+  let totalBytes = 0;
+  let latestMtimeMs = 0;
+
+  const entries = fs.readdirSync(currentDir, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name)
+  );
+  for (const entry of entries) {
+    const full = path.join(currentDir, entry.name);
+    if (entry.isDirectory()) {
+      const sub = hashDirectoryInto(hash, rootDir, full);
+      filesCount += sub.filesCount;
+      totalBytes += sub.totalBytes;
+      if (sub.latestMtimeMs > latestMtimeMs) latestMtimeMs = sub.latestMtimeMs;
+    } else if (entry.isFile()) {
+      const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+      const stat = fs.statSync(full);
+      hash.update(`FILE:${rel}:${stat.size}\n`);
+      hash.update(fs.readFileSync(full));
+      filesCount += 1;
+      totalBytes += stat.size;
+      if (stat.mtimeMs > latestMtimeMs) latestMtimeMs = stat.mtimeMs;
+    }
+  }
+  return { filesCount, totalBytes, latestMtimeMs };
+}
+
+export function computeGameDataFingerprint(
+  game: GameEntry,
+  options?: { includeMods?: boolean; customEnv?: Partial<PathEnv> }
+): {
+  contentHash: string;
+  filesCount: number;
+  totalBytes: number;
+  latestMtimeIso?: string;
+} {
+  const includeMods = options?.includeMods ?? false;
+  const env: PathEnv = { ...getDefaultPathEnv(game.installDir), ...options?.customEnv };
+  const hash = crypto.createHash('sha256');
+  let filesCount = 0;
+  let totalBytes = 0;
+  let latestMtimeMs = 0;
+
+  const sortedMappings = [...game.paths].sort((a, b) => a.id.localeCompare(b.id));
+  const tempRegDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mausteam-reghash-'));
+
+  try {
+    for (const mapping of sortedMappings) {
+      if (mapping.kind === 'mod' && !includeMods) continue;
+
+      if (mapping.kind === 'registry') {
+        const regOut = path.join(tempRegDir, `${mapping.id.replace(/[^a-zA-Z0-9_-]/g, '_')}.reg`);
+        try {
+          if (exportRegistryKey(mapping.template, regOut)) {
+            const buf = fs.readFileSync(regOut);
+            hash.update(`REG:${mapping.id}\n`);
+            hash.update(buf);
+            filesCount += 1;
+            totalBytes += buf.byteLength;
+          }
+        } catch {
+          // ignore registry export error
+        }
+        continue;
+      }
+
+      const resolved = resolvePathTemplate(mapping.template, env);
+      if (!fs.existsSync(resolved)) continue;
+
+      const stat = fs.statSync(resolved);
+      hash.update(`MAP:${mapping.id}:${mapping.kind}\n`);
+      if (stat.isDirectory()) {
+        const sub = hashDirectoryInto(hash, resolved, resolved);
+        filesCount += sub.filesCount;
+        totalBytes += sub.totalBytes;
+        if (sub.latestMtimeMs > latestMtimeMs) latestMtimeMs = sub.latestMtimeMs;
+      } else if (stat.isFile()) {
+        hash.update(`FILE:${path.basename(resolved)}:${stat.size}\n`);
+        hash.update(fs.readFileSync(resolved));
+        filesCount += 1;
+        totalBytes += stat.size;
+        if (stat.mtimeMs > latestMtimeMs) latestMtimeMs = stat.mtimeMs;
+      }
+    }
+  } finally {
+    fs.rmSync(tempRegDir, { recursive: true, force: true });
+  }
+
+  return {
+    contentHash: hash.digest('hex'),
+    filesCount,
+    totalBytes,
+    latestMtimeIso: latestMtimeMs > 0 ? new Date(latestMtimeMs).toISOString() : undefined,
+  };
+}
+
 export function createSnapshot(
   game: GameEntry,
   settings: AppSettings,
@@ -484,11 +599,27 @@ export function createSnapshot(
   options?: {
     note?: string;
     includeMods?: boolean;
+    skipIfUnchanged?: boolean;
     customEnv?: Partial<PathEnv>;
   }
-): SnapshotMeta {
+): SnapshotMeta & { skippedDuplicate?: boolean } {
   const includeMods = options?.includeMods ?? settings.includeModsInSnapshot;
   const env: PathEnv = { ...getDefaultPathEnv(game.installDir), ...options?.customEnv };
+
+  const fingerprint = computeGameDataFingerprint(game, {
+    includeMods,
+    customEnv: options?.customEnv,
+  });
+
+  // Deduplication: skip creating duplicate snapshot if hash matches the latest non-safety snapshot
+  if (options?.skipIfUnchanged && fingerprint.filesCount > 0) {
+    const latest = listSnapshots(settings.vaultDir, game.id).find((s) => s.reason !== 'pre-restore');
+    if (latest && latest.contentHash && latest.contentHash === fingerprint.contentHash) {
+      writePortableGameProfile(settings.vaultDir, game);
+      return { ...latest, skippedDuplicate: true };
+    }
+  }
+
   const snapshotId = sanitizeSnapshotId();
   const snapshotsDir = getSnapshotsDir(settings.vaultDir, game.id);
   const snapshotRoot = path.join(snapshotsDir, snapshotId);
@@ -520,6 +651,28 @@ export function createSnapshot(
       continue;
     }
 
+    const safeMappingDir = mapping.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+    if (mapping.kind === 'registry') {
+      const relTarget = path.join(safeMappingDir, 'registry.reg');
+      const destPath = path.join(dataRoot, relTarget);
+      if (exportRegistryKey(mapping.template, destPath)) {
+        const size = fs.statSync(destPath).size;
+        manifestEntries.push({
+          mappingId: mapping.id,
+          label: mapping.label,
+          kind: 'registry',
+          template: mapping.template,
+          isDirectory: false,
+          relativeDataPath: relTarget.replace(/\\/g, '/'),
+        });
+        includedKindsSet.add('registry');
+        totalFiles += 1;
+        totalBytes += size;
+      }
+      continue;
+    }
+
     const resolved = resolvePathTemplate(mapping.template, env);
     if (!fs.existsSync(resolved)) {
       continue;
@@ -530,7 +683,6 @@ export function createSnapshot(
       continue;
     }
 
-    const safeMappingDir = mapping.id.replace(/[^a-zA-Z0-9_-]/g, '_');
     const relTarget = stats.isDirectory
       ? path.join(safeMappingDir)
       : path.join(safeMappingDir, path.basename(resolved));
@@ -562,6 +714,7 @@ export function createSnapshot(
     filesCount: totalFiles,
     totalBytes,
     includedKinds: Array.from(includedKindsSet),
+    contentHash: fingerprint.contentHash,
     note: options?.note,
   };
 
@@ -573,7 +726,7 @@ export function createSnapshot(
   fs.writeFileSync(path.join(snapshotRoot, 'meta.json'), JSON.stringify(manifest, null, 2), 'utf-8');
 
   pruneOldSnapshots(settings.vaultDir, game.id, settings.maxSnapshotsPerGame);
-  return meta;
+  return { ...meta, skippedDuplicate: false };
 }
 
 export function listSnapshots(vaultDir: string, gameId: string): SnapshotMeta[] {
@@ -621,6 +774,42 @@ export function findPendingRemoteSnapshot(
   }
 
   return latest;
+}
+
+/**
+ * Checks whether there is a true two-way save conflict (both this PC and another PC
+ * modified the save independently since the last sync).
+ */
+export function checkSaveSyncConflict(
+  vaultDir: string,
+  game: GameEntry,
+  options?: { customEnv?: Partial<PathEnv>; currentMachineName?: string }
+): SaveConflictInfo | null {
+  const remote = findPendingRemoteSnapshot(vaultDir, game, options?.currentMachineName);
+  if (!remote) return null;
+
+  const localFp = computeGameDataFingerprint(game, { customEnv: options?.customEnv });
+  if (localFp.filesCount === 0) return null;
+
+  // If local content already equals remote snapshot hash, no conflict
+  if (remote.contentHash && localFp.contentHash === remote.contentHash) {
+    return null;
+  }
+
+  // Conflict occurs when local files diverged from this PC's last known synced hash
+  if (game.lastLocalSaveHash && localFp.contentHash !== game.lastLocalSaveHash) {
+    return {
+      gameId: game.id,
+      gameName: game.name,
+      localHash: localFp.contentHash,
+      localLatestMtime: localFp.latestMtimeIso,
+      localFilesCount: localFp.filesCount,
+      localTotalBytes: localFp.totalBytes,
+      remoteSnapshot: remote,
+    };
+  }
+
+  return null;
 }
 
 export function pruneOldSnapshots(vaultDir: string, gameId: string, maxSnapshots: number): void {
@@ -673,12 +862,18 @@ export function restoreSnapshot(
   let restoredEntries = 0;
 
   for (const entry of manifest.entries) {
+    const sourcePath = path.join(dataRoot, entry.relativeDataPath);
+    if (!fs.existsSync(sourcePath)) continue;
+
+    if (entry.kind === 'registry') {
+      importRegistryFile(sourcePath);
+      restoredEntries += 1;
+      continue;
+    }
+
     const currentMapping = game.paths.find((p) => p.id === entry.mappingId);
     const templateToUse = currentMapping?.template || entry.template;
     const targetPath = resolvePathTemplate(templateToUse, env);
-    const sourcePath = path.join(dataRoot, entry.relativeDataPath);
-
-    if (!fs.existsSync(sourcePath)) continue;
 
     if (entry.isDirectory) {
       fs.mkdirSync(targetPath, { recursive: true });

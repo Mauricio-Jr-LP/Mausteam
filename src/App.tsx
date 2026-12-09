@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Cloud,
@@ -11,29 +11,37 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
+  Star,
   XCircle,
 } from 'lucide-react';
 import type {
   AppSettings,
+  AppUpdateInfo,
   CatalogManifest,
   GameEntry,
   InstallProgressEvent,
+  SaveConflictInfo,
   SnapshotMeta,
 } from '../shared/types';
 import { CatalogView } from './components/CatalogView';
 import { GameDetail } from './components/GameDetail';
 import { GameModal } from './components/GameModal';
+import { SaveConflictModal } from './components/SaveConflictModal';
 import { SettingsView } from './components/SettingsView';
 import { VaultView } from './components/VaultView';
 import { formatDateTime, formatPlaytime, getCoverStyle } from './utils/format';
 
 type NavTab = 'library' | 'catalog' | 'vault' | 'settings';
+type SortMode = 'lastPlayed' | 'name' | 'playtime' | 'recent';
 
 interface ToastItem {
   id: number;
   type: 'success' | 'error' | 'info';
   message: string;
 }
+
+const NAV_ORDER: NavTab[] = ['library', 'catalog', 'vault', 'settings'];
 
 export default function App() {
   const [nav, setNav] = useState<NavTab>('library');
@@ -43,10 +51,27 @@ export default function App() {
   const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
   const [pendingSyncByGameId, setPendingSyncByGameId] = useState<Record<string, SnapshotMeta>>({});
   const [selectedGameId, setSelectedGameId] = useState<string | null>(null);
+
+  // Library filters & sorting
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeCollection, setActiveCollection] = useState<string>('all'); // 'all' | 'favorites' | collection name
+  const [sortMode, setSortMode] = useState<SortMode>('lastPlayed');
+
+  // Modals & updates
   const [modalInitial, setModalInitial] = useState<Partial<GameEntry> | null>(null);
+  const [saveConflict, setSaveConflict] = useState<{
+    info: SaveConflictInfo;
+    game: GameEntry;
+  } | null>(null);
+  const [resolvingConflict, setResolvingConflict] = useState(false);
   const [installProgress, setInstallProgress] = useState<InstallProgressEvent | null>(null);
+  const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  // Gamepad / Big Picture Mode
+  const [bigPictureMode, setBigPictureMode] = useState(false);
+  const [focusedIndex, setFocusedIndex] = useState(0);
+  const [gamepadConnected, setGamepadConnected] = useState(false);
 
   const notify = useCallback((type: ToastItem['type'], message: string) => {
     const id = Date.now() + Math.random();
@@ -59,7 +84,7 @@ export default function App() {
   const refreshState = useCallback(async () => {
     const [state, cat] = await Promise.all([
       window.mausteam.getState(),
-      window.mausteam.getCatalog(),
+      window.mausteam.getCatalog(false),
     ]);
     setSettings(state.settings);
     setGames(state.games);
@@ -70,6 +95,14 @@ export default function App() {
 
   useEffect(() => {
     refreshState();
+
+    // Silent background check for MauSteam app updates
+    window.mausteam
+      .checkAppUpdate()
+      .then((info) => {
+        if (info.hasUpdate) setAppUpdate(info);
+      })
+      .catch(() => {});
 
     const offRunning = window.mausteam.onRunningChanged((ev) => {
       setRunningIds((prev) => {
@@ -84,6 +117,8 @@ export default function App() {
           notify('error', ev.error);
         } else if (ev.backupTriggered) {
           notify('success', 'Jogo encerrado — backup automático dos saves e configs salvo no Cofre!');
+        } else if (ev.backupSkippedDuplicate) {
+          notify('info', 'Jogo encerrado — saves sem alterações desde o último snapshot (backup duplicado evitado).');
         }
       }
     });
@@ -108,18 +143,123 @@ export default function App() {
     [games, selectedGameId]
   );
 
+  const allCollections = useMemo(() => {
+    const set = new Set<string>();
+    for (const g of games) {
+      for (const c of g.collections || []) {
+        if (c.trim()) set.add(c.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [games]);
+
   const filteredGames = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return games;
-    return games.filter(
-      (g) =>
+    const list = games.filter((g) => {
+      if (activeCollection === 'favorites' && !g.favorite) return false;
+      if (
+        activeCollection !== 'all' &&
+        activeCollection !== 'favorites' &&
+        !(g.collections || []).includes(activeCollection)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         g.name.toLowerCase().includes(q) ||
         (g.subtitle || '').toLowerCase().includes(q) ||
-        g.tags.some((t) => t.toLowerCase().includes(q))
-    );
-  }, [games, searchQuery]);
+        g.tags.some((t) => t.toLowerCase().includes(q)) ||
+        (g.collections || []).some((c) => c.toLowerCase().includes(q))
+      );
+    });
+
+    list.sort((a, b) => {
+      if (sortMode === 'name') return a.name.localeCompare(b.name);
+      if (sortMode === 'playtime') return (b.playtimeSeconds || 0) - (a.playtimeSeconds || 0);
+      if (sortMode === 'recent') return (b.createdAt || '').localeCompare(a.createdAt || '');
+      // lastPlayed: favorites & recently played first
+      const lp = (b.lastPlayedAt || '').localeCompare(a.lastPlayedAt || '');
+      if (lp !== 0) return lp;
+      return a.name.localeCompare(b.name);
+    });
+
+    return list;
+  }, [games, searchQuery, activeCollection, sortMode]);
 
   const installedIds = useMemo(() => new Set(games.map((g) => g.id)), [games]);
+
+  const executeLaunch = useCallback(
+    async (game: GameEntry, skipAutoRestore = false) => {
+      try {
+        if (!game.executable?.trim()) {
+          const snap = await window.mausteam.createSnapshot(game.id, 'manual', 'Backup rápido pela Biblioteca');
+          await refreshState();
+          notify('success', `Backup de "${game.name}" salvo no Cofre (${snap.filesCount} arquivo(s))!`);
+          return;
+        }
+        const res = await window.mausteam.launchGame(game.id, { skipAutoRestore });
+        if (res.autoRestoredFromMachine) {
+          await refreshState();
+          notify(
+            'success',
+            `Save mais recente de ${res.autoRestoredFromMachine} sincronizado automaticamente! Iniciando ${game.name}...`
+          );
+        } else if (res.watchingProcess) {
+          notify('info', `Abrindo ${game.name} (monitorando ${res.watchingProcess} para auto-backup ao fechar)...`);
+        } else {
+          notify('info', `Iniciando ${game.name}...`);
+        }
+      } catch (err) {
+        notify('error', (err as Error).message);
+      }
+    },
+    [notify, refreshState]
+  );
+
+  const handleLaunchWithConflictCheck = useCallback(
+    async (game: GameEntry) => {
+      if (game.executable?.trim() && settings?.autoRestoreOnLaunch) {
+        try {
+          const conflict = await window.mausteam.checkSaveConflict(game.id);
+          if (conflict) {
+            setSaveConflict({ info: conflict, game });
+            return;
+          }
+        } catch {
+          // ignore and proceed
+        }
+      }
+      await executeLaunch(game, false);
+    },
+    [executeLaunch, settings?.autoRestoreOnLaunch]
+  );
+
+  const handleResolveConflict = async (choice: 'local' | 'remote') => {
+    if (!saveConflict) return;
+    setResolvingConflict(true);
+    try {
+      await window.mausteam.resolveSaveConflict(saveConflict.game.id, choice);
+      const targetGame = saveConflict.game;
+      setSaveConflict(null);
+      await refreshState();
+      notify(
+        'success',
+        choice === 'local'
+          ? 'Save local mantido e enviado para o Cofre!'
+          : 'Save do Cofre restaurado! Iniciando o jogo...'
+      );
+      await executeLaunch(targetGame, true);
+    } catch (err) {
+      notify('error', (err as Error).message);
+    } finally {
+      setResolvingConflict(false);
+    }
+  };
+
+  const handleToggleFavorite = async (game: GameEntry) => {
+    await window.mausteam.upsertGame({ ...game, favorite: !game.favorite });
+    await refreshState();
+  };
 
   const handleSaveGame = async (game: GameEntry) => {
     await window.mausteam.upsertGame(game);
@@ -136,29 +276,78 @@ export default function App() {
     notify('info', 'Jogo removido da biblioteca.');
   };
 
-  const handleQuickLaunch = async (e: React.MouseEvent, game: GameEntry) => {
-    e.stopPropagation();
-    try {
-      if (!game.executable?.trim()) {
-        const snap = await window.mausteam.createSnapshot(game.id, 'manual', 'Backup rápido pela Biblioteca');
-        await refreshState();
-        notify('success', `Backup de "${game.name}" salvo no Cofre (${snap.filesCount} arquivo(s))!`);
-        return;
+  // Gamepad / Big Picture Navigation Loop
+  const navRef = useRef({ nav, selectedGameId, filteredGames, focusedIndex, bigPictureMode });
+  navRef.current = { nav, selectedGameId, filteredGames, focusedIndex, bigPictureMode };
+
+  useEffect(() => {
+    const onConnect = () => setGamepadConnected(true);
+    const onDisconnect = () => setGamepadConnected(false);
+    window.addEventListener('gamepadconnected', onConnect);
+    window.addEventListener('gamepaddisconnected', onDisconnect);
+
+    let rafId = 0;
+    let lastActionAt = 0;
+
+    const poll = () => {
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      const pad = Array.from(pads).find((p): p is Gamepad => Boolean(p && p.connected));
+      if (pad) {
+        if (!gamepadConnected) setGamepadConnected(true);
+        const now = performance.now();
+        if (now - lastActionAt > 210) {
+          const state = navRef.current;
+          const axX = pad.axes[0] || 0;
+          const axY = pad.axes[1] || 0;
+          const right = pad.buttons[15]?.pressed || axX > 0.55;
+          const left = pad.buttons[14]?.pressed || axX < -0.55;
+          const down = pad.buttons[13]?.pressed || axY > 0.55;
+          const up = pad.buttons[12]?.pressed || axY < -0.55;
+          const btnA = pad.buttons[0]?.pressed;
+          const btnB = pad.buttons[1]?.pressed;
+          const btnLB = pad.buttons[4]?.pressed;
+          const btnRB = pad.buttons[5]?.pressed;
+
+          if (btnLB || btnRB) {
+            const idx = NAV_ORDER.indexOf(state.nav);
+            const nextIdx = (idx + (btnRB ? 1 : -1) + NAV_ORDER.length) % NAV_ORDER.length;
+            setNav(NAV_ORDER[nextIdx]);
+            setSelectedGameId(null);
+            lastActionAt = now;
+          } else if (state.nav === 'library' && !state.selectedGameId && state.filteredGames.length > 0) {
+            if (right || down) {
+              setFocusedIndex((i) => (i + 1) % state.filteredGames.length);
+              if (!state.bigPictureMode) setBigPictureMode(true);
+              lastActionAt = now;
+            } else if (left || up) {
+              setFocusedIndex((i) => (i - 1 + state.filteredGames.length) % state.filteredGames.length);
+              if (!state.bigPictureMode) setBigPictureMode(true);
+              lastActionAt = now;
+            } else if (btnA) {
+              const target = state.filteredGames[state.focusedIndex];
+              if (target) setSelectedGameId(target.id);
+              lastActionAt = now + 120;
+            }
+          } else if (state.selectedGameId && btnB) {
+            setSelectedGameId(null);
+            lastActionAt = now + 100;
+          } else if (state.selectedGameId && btnA) {
+            const target = state.filteredGames.find((g) => g.id === state.selectedGameId);
+            if (target) void handleLaunchWithConflictCheck(target);
+            lastActionAt = now + 350;
+          }
+        }
       }
-      const res = await window.mausteam.launchGame(game.id);
-      if (res.autoRestoredFromMachine) {
-        await refreshState();
-        notify(
-          'success',
-          `Save mais recente de ${res.autoRestoredFromMachine} sincronizado automaticamente! Iniciando ${game.name}...`
-        );
-      } else {
-        notify('info', `Iniciando ${game.name}...`);
-      }
-    } catch (err) {
-      notify('error', (err as Error).message);
-    }
-  };
+      rafId = requestAnimationFrame(poll);
+    };
+
+    rafId = requestAnimationFrame(poll);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('gamepadconnected', onConnect);
+      window.removeEventListener('gamepaddisconnected', onDisconnect);
+    };
+  }, [gamepadConnected, handleLaunchWithConflictCheck]);
 
   if (!settings) {
     return (
@@ -169,7 +358,7 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${bigPictureMode ? 'big-picture' : ''}`}>
       {/* Sidebar */}
       <aside className="sidebar">
         <div className="brand">
@@ -224,8 +413,22 @@ export default function App() {
           >
             <Settings size={17} />
             Configurações
+            {appUpdate?.hasUpdate && <span className="tag tag-success" style={{ marginLeft: 'auto' }}>Novo</span>}
           </button>
         </nav>
+
+        {appUpdate?.hasUpdate && (
+          <button
+            className="btn btn-primary btn-sm"
+            style={{ width: '100%' }}
+            onClick={() => {
+              setNav('settings');
+              setSelectedGameId(null);
+            }}
+          >
+            <Sparkles size={14} /> Atualizar para {appUpdate.latestVersion}
+          </button>
+        )}
 
         <div className="sidebar-footer">
           <div className="sidebar-footer-label">
@@ -238,7 +441,7 @@ export default function App() {
       </aside>
 
       {/* Main Content */}
-      <main className="main-area">
+      <main className="main-area" style={{ paddingBottom: bigPictureMode || gamepadConnected ? 68 : 28 }}>
         {nav === 'library' && selectedGame && (
           <GameDetail
             game={selectedGame}
@@ -247,6 +450,8 @@ export default function App() {
             onBack={() => setSelectedGameId(null)}
             onEdit={() => setModalInitial(selectedGame)}
             onDelete={() => handleDeleteGame(selectedGame.id)}
+            onLaunchRequest={handleLaunchWithConflictCheck}
+            onToggleFavorite={handleToggleFavorite}
             onRefreshState={refreshState}
             onNotify={notify}
           />
@@ -258,7 +463,7 @@ export default function App() {
               <div>
                 <h1 className="page-title">Minha Biblioteca</h1>
                 <p className="page-subtitle">
-                  Seus jogos fan-made e PC ports com backup automático de saves, configs e mods portáteis.
+                  Seus jogos fan-made, PC ports e backups Steam com sincronização automática de saves, configs e mods.
                 </p>
               </div>
               <div className="toolbar">
@@ -266,27 +471,73 @@ export default function App() {
                   <Search size={15} />
                   <input
                     className="input"
-                    placeholder="Filtrar jogos ou tags..."
+                    placeholder="Filtrar jogos, coleções ou tags..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                   />
                 </div>
+                <select
+                  className="select"
+                  style={{ width: 165 }}
+                  value={sortMode}
+                  onChange={(e) => setSortMode(e.target.value as SortMode)}
+                >
+                  <option value="lastPlayed">Último jogado</option>
+                  <option value="name">Nome (A–Z)</option>
+                  <option value="playtime">Tempo jogado</option>
+                  <option value="recent">Mais recentes</option>
+                </select>
+                <button
+                  className={`btn ${bigPictureMode ? 'btn-primary' : ''}`}
+                  onClick={() => setBigPictureMode((v) => !v)}
+                  title="Alternar Modo Big Picture / Controle"
+                >
+                  <Gamepad2 size={16} /> {bigPictureMode ? 'Big Picture ON' : 'Modo Controle'}
+                </button>
                 <button className="btn btn-primary" onClick={() => setModalInitial({})}>
-                  <Plus size={16} /> Adicionar Jogo Local
+                  <Plus size={16} /> Adicionar Jogo
                 </button>
               </div>
             </div>
+
+            {/* Favorites & Collections Filter Bar */}
+            {games.length > 0 && (
+              <div className="filter-pills">
+                <button
+                  className={`filter-pill ${activeCollection === 'all' ? 'active' : ''}`}
+                  onClick={() => setActiveCollection('all')}
+                >
+                  Todos ({games.length})
+                </button>
+                <button
+                  className={`filter-pill ${activeCollection === 'favorites' ? 'active' : ''}`}
+                  onClick={() => setActiveCollection('favorites')}
+                >
+                  <Star size={13} fill={activeCollection === 'favorites' ? 'currentColor' : 'none'} />
+                  Favoritos ({games.filter((g) => g.favorite).length})
+                </button>
+                {allCollections.map((col) => (
+                  <button
+                    key={col}
+                    className={`filter-pill ${activeCollection === col ? 'active' : ''}`}
+                    onClick={() => setActiveCollection(col)}
+                  >
+                    {col}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {games.length === 0 ? (
               <div className="empty-state">
                 <Gamepad2 size={44} color="#60a5fa" />
                 <h3>Nenhum jogo na sua biblioteca ainda</h3>
                 <p style={{ maxWidth: 520, margin: '0 auto 20px' }}>
-                  Adicione uma pasta local que você já tem (como <span className="mono">C:\Jogos\Sonic Dream Team</span>) ou instale diretamente um PC port do catálogo via GitHub Releases.
+                  Adicione uma pasta local (como <span className="mono">C:\Jogos\Sonic Dream Team</span>), um jogo da Steam no modo <strong>Saves & Mods</strong> ou instale direto do catálogo GitHub.
                 </p>
                 <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
                   <button className="btn btn-primary" onClick={() => setModalInitial({})}>
-                    <Plus size={16} /> Adicionar Pasta Local
+                    <Plus size={16} /> Adicionar Jogo
                   </button>
                   <button className="btn" onClick={() => setNav('catalog')}>
                     <Compass size={16} /> Explorar Catálogo & GitHub
@@ -295,23 +546,22 @@ export default function App() {
               </div>
             ) : (
               <div className="games-grid">
-                {filteredGames.map((game) => {
+                {filteredGames.map((game, idx) => {
                   const isRunning = runningIds.has(game.id);
                   const pendingRemote = pendingSyncByGameId[game.id];
                   const isSyncOnly = game.managementMode === 'sync-only';
                   const hasExe = Boolean(game.executable?.trim());
+                  const isFocused = (bigPictureMode || gamepadConnected) && idx === focusedIndex;
                   return (
                     <div
                       key={game.id}
-                      className="game-card"
+                      className={`game-card ${isFocused ? 'gamepad-focused' : ''}`}
                       onClick={() => setSelectedGameId(game.id)}
                     >
                       <div className="game-card-cover" style={getCoverStyle(game.coverColor, game.coverUrl)}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           <div className="tags-row">
-                            {isSyncOnly && (
-                              <span className="tag tag-accent">Backup & Mods</span>
-                            )}
+                            {isSyncOnly && <span className="tag tag-accent">Backup & Mods</span>}
                             {game.tags.slice(0, isSyncOnly ? 1 : 2).map((t) => (
                               <span
                                 key={t}
@@ -322,13 +572,38 @@ export default function App() {
                               </span>
                             ))}
                           </div>
-                          {isRunning ? (
-                            <span className="tag tag-success">Rodando</span>
-                          ) : pendingRemote ? (
-                            <span className="tag tag-success" title={`Save mais recente de ${pendingRemote.machineName}`}>
-                              Novo save ({pendingRemote.machineName})
-                            </span>
-                          ) : null}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            {isRunning ? (
+                              <span className="tag tag-success">Rodando</span>
+                            ) : pendingRemote ? (
+                              <span className="tag tag-success" title={`Save mais recente de ${pendingRemote.machineName}`}>
+                                Novo save ({pendingRemote.machineName})
+                              </span>
+                            ) : null}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleToggleFavorite(game);
+                              }}
+                              style={{
+                                border: 'none',
+                                background: 'rgba(15,23,42,0.6)',
+                                borderRadius: 99,
+                                width: 26,
+                                height: 26,
+                                display: 'grid',
+                                placeItems: 'center',
+                              }}
+                              title={game.favorite ? 'Remover dos favoritos' : 'Favoritar'}
+                            >
+                              <Star
+                                size={13}
+                                color={game.favorite ? '#fbbf24' : '#cbd5e1'}
+                                fill={game.favorite ? '#fbbf24' : 'none'}
+                              />
+                            </button>
+                          </div>
                         </div>
                         <div className="game-card-title">{game.name}</div>
                       </div>
@@ -346,7 +621,10 @@ export default function App() {
                             className="btn btn-primary btn-sm"
                             style={{ flex: 1 }}
                             disabled={isRunning}
-                            onClick={(e) => handleQuickLaunch(e, game)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleLaunchWithConflictCheck(game);
+                            }}
                           >
                             {hasExe ? (
                               <>
@@ -383,6 +661,10 @@ export default function App() {
               setNav('library');
             }}
             onLinkLocalFromTemplate={(tpl) => setModalInitial(tpl)}
+            onRefreshCatalog={async () => {
+              const refreshed = await window.mausteam.getCatalog(true);
+              setCatalog(refreshed);
+            }}
             onNotify={notify}
           />
         )}
@@ -416,6 +698,22 @@ export default function App() {
         )}
       </main>
 
+      {/* Gamepad / Big Picture Bottom Legend Bar */}
+      {(bigPictureMode || gamepadConnected) && (
+        <div className="gamepad-bar">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Gamepad2 size={16} color="#38bdf8" />
+            <strong>{gamepadConnected ? 'Controle conectado' : 'Modo Big Picture ativo'}</strong>
+          </div>
+          <div style={{ display: 'flex', gap: 16 }}>
+            <span><strong>D-Pad / Analógico</strong> Navegar</span>
+            <span><strong>A / ✕</strong> {selectedGame ? 'Jogar' : 'Abrir Jogo'}</span>
+            <span><strong>B / ○</strong> Voltar</span>
+            <span><strong>LB / RB</strong> Trocar Aba</span>
+          </div>
+        </div>
+      )}
+
       {/* Add / Edit Modal */}
       {modalInitial && (
         <GameModal
@@ -423,6 +721,16 @@ export default function App() {
           defaultInstallDir={settings.defaultInstallDir}
           onClose={() => setModalInitial(null)}
           onSave={handleSaveGame}
+        />
+      )}
+
+      {/* Steam Cloud-style Save Conflict Modal */}
+      {saveConflict && (
+        <SaveConflictModal
+          conflict={saveConflict.info}
+          busy={resolvingConflict}
+          onChoose={handleResolveConflict}
+          onClose={() => setSaveConflict(null)}
         />
       )}
 

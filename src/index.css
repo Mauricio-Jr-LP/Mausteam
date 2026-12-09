@@ -363,6 +363,65 @@ button {
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
 }
 
+.game-card.gamepad-focused {
+  transform: translateY(-4px) scale(1.02);
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.45), 0 14px 36px rgba(6, 182, 212, 0.3);
+}
+
+.big-picture .games-grid {
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 24px;
+}
+
+.big-picture .game-card-cover {
+  height: 170px;
+}
+
+.gamepad-bar {
+  position: fixed;
+  left: 248px;
+  right: 0;
+  bottom: 0;
+  background: rgba(14, 20, 32, 0.94);
+  backdrop-filter: blur(8px);
+  border-top: 1px solid rgba(56, 189, 248, 0.35);
+  padding: 10px 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  z-index: 40;
+  font-size: 12.5px;
+  color: #cbd5e1;
+}
+
+.filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.filter-pill {
+  padding: 6px 12px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.filter-pill.active {
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(59, 130, 246, 0.55);
+  color: #93c5fd;
+}
+
 .game-card-cover {
   height: 132px;
   padding: 14px;

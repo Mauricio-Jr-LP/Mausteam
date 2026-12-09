@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, protocol, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -34,18 +34,32 @@ import {
 } from './services/gitSync';
 import { GameLauncher } from './services/launcher';
 import {
+  applyModPreset,
   deleteMod,
+  deleteModPreset,
   ensureModsDir,
   installModFromSource,
+  listModPresets,
   listMods,
+  reinstallModsFromLockfile,
   reorderMod,
+  saveModPreset,
   toggleMod,
   updateModMetadata,
 } from './services/mods';
+import {
+  checkAppUpdate,
+  downloadFileStreaming,
+  downloadRemoteCoverToTemp,
+  fetchRemoteCatalog,
+  searchOnlineCovers,
+} from './services/online';
 import { inspectGamePaths, measurePath, scanGameDirectory } from './services/paths';
-import { AppStore, loadCatalogManifests } from './services/store';
+import { AppStore } from './services/store';
 import {
   archiveGameBuild,
+  checkSaveSyncConflict,
+  computeGameDataFingerprint,
   createSnapshot,
   deleteGameBuild,
   deleteSnapshot,
@@ -67,6 +81,8 @@ import {
 } from './services/vault';
 
 let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
 let store: AppStore;
 let isPortableMode = false;
 const launcher = new GameLauncher();
@@ -185,9 +201,167 @@ function createWindow(): void {
     mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }
 
+  mainWindow.on('close', (event) => {
+    if (!isQuitting && store?.getSettings().minimizeToTray) {
+      event.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
+}
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function updateTrayMenu(): void {
+  if (!tray) return;
+  const recentGames = [...store.getGames()]
+    .filter((g) => Boolean(g.executable?.trim()))
+    .sort((a, b) => (b.lastPlayedAt || '').localeCompare(a.lastPlayedAt || ''))
+    .slice(0, 5);
+
+  const menuTemplate: Electron.MenuItemConstructorOptions[] = [
+    { label: 'Abrir MauSteam', click: () => showMainWindow() },
+    { type: 'separator' },
+    ...(recentGames.length > 0
+      ? [
+          { label: 'Jogos Recentes', enabled: false },
+          ...recentGames.map((g) => ({
+            label: `▶ ${g.name}`,
+            click: () => {
+              void launchGameInternal(g.id, { skipAutoRestore: false });
+            },
+          })),
+          { type: 'separator' as const },
+        ]
+      : []),
+    {
+      label: 'Sincronizar Todos os Saves',
+      click: () => {
+        const settings = store.getSettings();
+        for (const g of store.getGames()) {
+          if (g.paths.length === 0) continue;
+          try {
+            const snap = createSnapshot(g, settings, 'manual', {
+              note: 'Backup rápido pela bandeja',
+              skipIfUnchanged: true,
+            });
+            store.upsertGame({
+              ...g,
+              lastBackupAt: snap.createdAt,
+              lastSyncedSnapshotId: snap.id,
+              lastLocalSaveHash: snap.contentHash,
+            });
+          } catch {
+            // ignore
+          }
+        }
+        persistPortableHubMeta();
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Sair do MauSteam',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ];
+
+  tray.setContextMenu(Menu.buildFromTemplate(menuTemplate));
+}
+
+function setupTray(): void {
+  if (tray) return;
+  const iconPath = getAppIconPath();
+  const icon = iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
+  tray = new Tray(icon);
+  tray.setToolTip('MauSteam');
+  tray.on('click', () => showMainWindow());
+  updateTrayMenu();
+}
+
+function applyStartWithWindows(enabled?: boolean): void {
+  if (process.platform !== 'win32' && process.platform !== 'darwin') return;
+  try {
+    app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
+  } catch {
+    // ignore in dev mode
+  }
+}
+
+async function launchGameInternal(
+  gameId: string,
+  options?: { skipAutoRestore?: boolean }
+): Promise<{
+  pid?: number;
+  autoRestoredFromMachine?: string;
+  autoRestoredSnapshotId?: string;
+  launchedExternalUri?: boolean;
+  watchingProcess?: string;
+}> {
+  const game = store.getGame(gameId);
+  if (!game) throw new Error('Jogo não encontrado.');
+  const settings = store.getSettings();
+
+  const callbacks = {
+    onStatusChange: (event: RunningGameEvent) => {
+      sendToRenderer('games:runningChanged', event);
+    },
+    onAutoRestored: (restoredGameId: string, snapshotId: string, localHash: string) => {
+      const current = store.getGame(restoredGameId);
+      if (!current) return;
+      store.upsertGame({
+        ...current,
+        lastSyncedSnapshotId: snapshotId,
+        lastLocalSaveHash: localHash,
+      });
+    },
+    onSessionComplete: (
+      finishedGameId: string,
+      elapsedSeconds: number,
+      backupCreatedAt?: string,
+      backupSnapshotId?: string,
+      localHash?: string
+    ) => {
+      const current = store.getGame(finishedGameId);
+      if (!current) return;
+      const updated = store.upsertGame({
+        ...current,
+        playtimeSeconds: (current.playtimeSeconds || 0) + elapsedSeconds,
+        lastPlayedAt: new Date().toISOString(),
+        lastBackupAt: backupCreatedAt || current.lastBackupAt,
+        lastSyncedSnapshotId: backupSnapshotId || current.lastSyncedSnapshotId,
+        lastLocalSaveHash: localHash || current.lastLocalSaveHash,
+      });
+      try {
+        writePortableGameProfile(store.getSettings().vaultDir, updated);
+      } catch {
+        // ignore
+      }
+      persistPortableHubMeta();
+      updateTrayMenu();
+    },
+  };
+
+  if (/^(steam|com\.epicgames\.launcher):\/\//i.test(game.executable.trim())) {
+    const watchRes = launcher.watchExternalProcess(game, settings, callbacks, options);
+    await shell.openExternal(game.executable.trim());
+    return { ...watchRes, launchedExternalUri: true };
+  }
+
+  return launcher.launch(game, settings, callbacks, options);
 }
 
 function registerIpcHandlers(): void {
@@ -214,14 +388,31 @@ function registerIpcHandlers(): void {
     const next = store.updateSettings(patch);
     fs.mkdirSync(next.vaultDir, { recursive: true });
 
+    if (typeof patch.startWithWindows === 'boolean') {
+      applyStartWithWindows(patch.startWithWindows);
+    }
+
     if (patch.vaultDir && path.normalize(patch.vaultDir) !== path.normalize(prevVaultDir)) {
-      // Switched to another Vault (e.g. OneDrive / Google Drive) -> merge portable metadata from it
       syncHubMetadataFromVault(true);
     } else {
       persistPortableHubMeta();
     }
 
     return store.getSettings();
+  });
+
+  ipcMain.handle('app:checkUpdate', async () => {
+    const repo = store.getSettings().appUpdateRepo || 'Mauricio-Jr-LP/Mausteam';
+    return checkAppUpdate(repo, app.getVersion());
+  });
+
+  ipcMain.handle('app:downloadUpdate', async (_ev, downloadUrl: string, assetName: string) => {
+    const destPath = path.join(app.getPath('downloads'), assetName || 'MauSteam-Setup.exe');
+    const saved = await downloadFileStreaming(downloadUrl, destPath, 'Atualização MauSteam', (ev) =>
+      sendToRenderer('install:progress', ev)
+    );
+    await shell.openPath(saved);
+    return saved;
   });
 
   ipcMain.handle('app:getStorageInfo', () => {
@@ -382,56 +573,49 @@ function registerIpcHandlers(): void {
     return inspectGamePaths(game);
   });
 
-  ipcMain.handle('games:launch', async (_ev, gameId: string) => {
+  ipcMain.handle('games:checkSaveConflict', (_ev, gameId: string) => {
+    const game = store.getGame(gameId);
+    if (!game) return null;
+    return checkSaveSyncConflict(store.getSettings().vaultDir, game);
+  });
+
+  ipcMain.handle('games:resolveSaveConflict', (_ev, gameId: string, choice: 'local' | 'remote') => {
     const game = store.getGame(gameId);
     if (!game) throw new Error('Jogo não encontrado.');
     const settings = store.getSettings();
 
-    // Support Steam/Epic URI launching (e.g. steam://rungameid/1237320) with auto-restore before launch
-    if (/^(steam|com\.epicgames\.launcher):\/\//i.test(game.executable.trim())) {
-      let autoRestoredFromMachine: string | undefined;
-      let autoRestoredSnapshotId: string | undefined;
-      if (settings.autoRestoreOnLaunch && game.paths.length > 0) {
-        const pending = findPendingRemoteSnapshot(settings.vaultDir, game);
-        if (pending) {
-          restoreSnapshot(game, settings, pending.id, { createSafetyBackup: true });
-          autoRestoredFromMachine = pending.machineName;
-          autoRestoredSnapshotId = pending.id;
-          store.upsertGame({ ...game, lastSyncedSnapshotId: pending.id });
-        }
-      }
-      await shell.openExternal(game.executable.trim());
-      return { autoRestoredFromMachine, autoRestoredSnapshotId, launchedExternalUri: true };
+    if (choice === 'local') {
+      const snap = createSnapshot(game, settings, 'manual', {
+        note: 'Conflito resolvido: mantido save local deste PC',
+      });
+      store.upsertGame({
+        ...game,
+        lastBackupAt: snap.createdAt,
+        lastSyncedSnapshotId: snap.id,
+        lastLocalSaveHash: snap.contentHash,
+      });
+      persistPortableHubMeta();
+      return { resolved: 'local', snapshotId: snap.id };
     }
 
-    return launcher.launch(game, settings, {
-      onStatusChange: (event: RunningGameEvent) => {
-        sendToRenderer('games:runningChanged', event);
-      },
-      onAutoRestored: (restoredGameId, snapshotId) => {
-        const current = store.getGame(restoredGameId);
-        if (!current) return;
-        store.upsertGame({ ...current, lastSyncedSnapshotId: snapshotId });
-      },
-      onSessionComplete: (finishedGameId, elapsedSeconds, backupCreatedAt, backupSnapshotId) => {
-        const current = store.getGame(finishedGameId);
-        if (!current) return;
-        const updated = store.upsertGame({
-          ...current,
-          playtimeSeconds: (current.playtimeSeconds || 0) + elapsedSeconds,
-          lastPlayedAt: new Date().toISOString(),
-          lastBackupAt: backupCreatedAt || current.lastBackupAt,
-          lastSyncedSnapshotId: backupSnapshotId || current.lastSyncedSnapshotId,
-        });
-        try {
-          writePortableGameProfile(store.getSettings().vaultDir, updated);
-        } catch {
-          // ignore
-        }
-        persistPortableHubMeta();
-      },
+    const pending = findPendingRemoteSnapshot(settings.vaultDir, game);
+    if (!pending) return { resolved: 'remote' };
+    restoreSnapshot(game, settings, pending.id, { createSafetyBackup: true });
+    const fp = computeGameDataFingerprint(game, { includeMods: settings.includeModsInSnapshot });
+    store.upsertGame({
+      ...game,
+      lastSyncedSnapshotId: pending.id,
+      lastLocalSaveHash: fp.contentHash,
     });
+    return { resolved: 'remote', snapshotId: pending.id };
   });
+
+  ipcMain.handle(
+    'games:launch',
+    async (_ev, gameId: string, options?: { skipAutoRestore?: boolean }) => {
+      return launchGameInternal(gameId, options);
+    }
+  );
 
   // Vault & Snapshots
   ipcMain.handle(
@@ -440,7 +624,12 @@ function registerIpcHandlers(): void {
       const game = store.getGame(gameId);
       if (!game) throw new Error('Jogo não encontrado.');
       const snap = createSnapshot(game, store.getSettings(), reason, { note, includeMods });
-      store.upsertGame({ ...game, lastBackupAt: snap.createdAt, lastSyncedSnapshotId: snap.id });
+      store.upsertGame({
+        ...game,
+        lastBackupAt: snap.createdAt,
+        lastSyncedSnapshotId: snap.id,
+        lastLocalSaveHash: snap.contentHash,
+      });
       persistPortableHubMeta();
       return snap;
     }
@@ -453,8 +642,10 @@ function registerIpcHandlers(): void {
   ipcMain.handle('vault:restoreSnapshot', (_ev, gameId: string, snapshotId: string) => {
     const game = store.getGame(gameId);
     if (!game) throw new Error('Jogo não encontrado.');
-    const res = restoreSnapshot(game, store.getSettings(), snapshotId);
-    store.upsertGame({ ...game, lastSyncedSnapshotId: snapshotId });
+    const settings = store.getSettings();
+    const res = restoreSnapshot(game, settings, snapshotId);
+    const fp = computeGameDataFingerprint(game, { includeMods: settings.includeModsInSnapshot });
+    store.upsertGame({ ...game, lastSyncedSnapshotId: snapshotId, lastLocalSaveHash: fp.contentHash });
     return res;
   });
 
@@ -977,9 +1168,181 @@ function registerIpcHandlers(): void {
     return deleteMod(game, fileName);
   });
 
-  // Catalog & GitHub
-  ipcMain.handle('catalog:list', () => {
-    return loadCatalogManifests(getCatalogPath());
+  ipcMain.handle('mods:listPresets', (_ev, gameId: string) => {
+    const game = store.getGame(gameId);
+    if (!game) throw new Error('Jogo não encontrado.');
+    return listModPresets(game, store.getSettings().vaultDir);
+  });
+
+  ipcMain.handle('mods:savePreset', (_ev, gameId: string, presetName: string) => {
+    const game = store.getGame(gameId);
+    if (!game) throw new Error('Jogo não encontrado.');
+    return saveModPreset(game, presetName, store.getSettings().vaultDir);
+  });
+
+  ipcMain.handle('mods:applyPreset', (_ev, gameId: string, presetId: string) => {
+    const game = store.getGame(gameId);
+    if (!game) throw new Error('Jogo não encontrado.');
+    return applyModPreset(game, presetId, store.getSettings().vaultDir);
+  });
+
+  ipcMain.handle('mods:deletePreset', (_ev, gameId: string, presetId: string) => {
+    const game = store.getGame(gameId);
+    if (!game) throw new Error('Jogo não encontrado.');
+    return deleteModPreset(game, presetId, store.getSettings().vaultDir);
+  });
+
+  ipcMain.handle('mods:reinstallFromLockfile', async (_ev, gameId: string) => {
+    const game = store.getGame(gameId);
+    if (!game) throw new Error('Jogo não encontrado.');
+    return reinstallModsFromLockfile(game, store.getSettings().vaultDir, (ev) =>
+      sendToRenderer('install:progress', ev)
+    );
+  });
+
+  // Online cover search & download to vault
+  ipcMain.handle('covers:search', async (_ev, query: string) => {
+    return searchOnlineCovers(query, store.getSettings().steamGridDbApiKey);
+  });
+
+  ipcMain.handle('covers:setFromUrl', async (_ev, gameId: string, imageUrl: string) => {
+    const tmpFile = await downloadRemoteCoverToTemp(imageUrl);
+    try {
+      const safeId = gameId.replace(/[^a-zA-Z0-9_-]/g, '_') || `game-${Date.now()}`;
+      const ext = path.extname(tmpFile).toLowerCase() || '.jpg';
+      const vaultGameDir = path.join(store.getSettings().vaultDir, 'games', safeId);
+      fs.mkdirSync(vaultGameDir, { recursive: true });
+      for (const entry of fs.readdirSync(vaultGameDir)) {
+        if (/^cover\./i.test(entry)) {
+          try {
+            fs.unlinkSync(path.join(vaultGameDir, entry));
+          } catch {
+            // ignore
+          }
+        }
+      }
+      const fileName = `cover${ext}`;
+      fs.copyFileSync(tmpFile, path.join(vaultGameDir, fileName));
+      const coverUrl = `mausteam-media://vault/${encodeURIComponent(safeId)}/${fileName}?v=${Date.now()}`;
+      const existing = store.getGame(gameId);
+      if (existing) {
+        const updated = store.upsertGame({ ...existing, coverUrl });
+        try {
+          writePortableGameProfile(store.getSettings().vaultDir, updated);
+        } catch {
+          // ignore
+        }
+      }
+      return coverUrl;
+    } finally {
+      fs.rmSync(tmpFile, { force: true });
+    }
+  });
+
+  // Batch restore multiple games from Vault
+  ipcMain.handle('vault:installBatch', async (_ev, gameIds: string[]) => {
+    const settings = store.getSettings();
+    const installed: string[] = [];
+    const failed: Array<{ gameId: string; error: string }> = [];
+
+    for (const gameId of gameIds) {
+      try {
+        const profile = readPortableGameProfile(settings.vaultDir, gameId);
+        const buildMeta = getGameBuildMeta(settings.vaultDir, gameId);
+        const gameName = profile?.name || buildMeta?.gameName || gameId;
+        const folderName = gameName.replace(/[<>:"/\\|?*]/g, '').trim() || gameId;
+        const destDir = path.join(settings.defaultInstallDir, folderName);
+
+        let finalInstallDir = destDir;
+        let detectedExe = profile?.executable || '';
+
+        if (buildMeta) {
+          const res = await installGameBuildFromVault(settings.vaultDir, gameId, destDir, (ev) =>
+            sendToRenderer('install:progress', ev)
+          );
+          finalInstallDir = res.installDir;
+          detectedExe = detectedExe || res.buildMeta.executable;
+        } else if (profile?.backupUrl) {
+          const res = await downloadAndExtractBackupUrl(profile.backupUrl, destDir, gameName, (ev) =>
+            sendToRenderer('install:progress', ev)
+          );
+          finalInstallDir = res.installDir;
+        } else if (profile?.github?.repo) {
+          const rel = await fetchLatestGitHubRelease(profile.github.repo);
+          const asset = pickRecommendedWindowsAsset(rel.assets, profile.github.assetPattern);
+          if (!asset) throw new Error('Nenhum .zip encontrado na release do GitHub.');
+          const res = await downloadAndExtractGitHubAsset({
+            taskId: `batch-${gameId}-${Date.now()}`,
+            gameName,
+            asset,
+            installDir: destDir,
+            settings,
+            onProgress: (ev) => sendToRenderer('install:progress', ev),
+          });
+          finalInstallDir = res.installDir;
+          detectedExe = detectedExe || res.detectedExecutables[0] || '';
+        } else if (profile?.managementMode === 'sync-only') {
+          finalInstallDir = '';
+        } else {
+          throw new Error('Sem build no Cofre, link de backup ou repositório GitHub configurado.');
+        }
+
+        const scanned = finalInstallDir ? scanGameDirectory(finalInstallDir) : { executables: [], suggestedPaths: [] };
+        const game: GameEntry = {
+          id: gameId,
+          name: gameName,
+          subtitle: profile?.subtitle,
+          description: profile?.description,
+          tags: profile?.tags || ['Fan Port'],
+          favorite: profile?.favorite,
+          collections: profile?.collections,
+          coverColor:
+            profile?.coverColor || 'linear-gradient(135deg, #4c1d95 0%, #7c3aed 45%, #06b6d4 100%)',
+          coverUrl: profile?.coverUrl,
+          managementMode: profile?.managementMode,
+          installDir: finalInstallDir,
+          executable: detectedExe || scanned.executables[0] || '',
+          processName: profile?.processName,
+          launchArgs: profile?.launchArgs,
+          paths: profile?.paths && profile.paths.length > 0 ? profile.paths : scanned.suggestedPaths,
+          github: profile?.github,
+          backupUrl: profile?.backupUrl,
+          playtimeSeconds: profile?.playtimeSeconds || 0,
+          lastPlayedAt: profile?.lastPlayedAt,
+          lastBackupAt: profile?.lastBackupAt,
+          createdAt: profile?.createdAt || new Date().toISOString(),
+          notes: profile?.notes,
+        };
+
+        store.upsertGame(game);
+
+        const snaps = listSnapshots(settings.vaultDir, gameId).filter((s) => s.reason !== 'pre-restore');
+        if (snaps.length > 0 && game.paths.length > 0) {
+          restoreSnapshot(game, settings, snaps[0].id, { createSafetyBackup: false });
+          const fp = computeGameDataFingerprint(game, { includeMods: settings.includeModsInSnapshot });
+          store.upsertGame({ ...game, lastSyncedSnapshotId: snaps[0].id, lastLocalSaveHash: fp.contentHash });
+        }
+
+        installed.push(gameName);
+      } catch (err) {
+        failed.push({ gameId, error: (err as Error).message });
+      }
+    }
+
+    syncHubMetadataFromVault(false);
+    updateTrayMenu();
+    return { installed, failed };
+  });
+
+  // Catalog (remote GitHub with cache + bundled fallback) & GitHub
+  ipcMain.handle('catalog:list', async (_ev, forceRefresh = false) => {
+    const res = await fetchRemoteCatalog({
+      catalogUrl: store.getSettings().catalogUrl,
+      cacheFilePath: path.join(store.getDataDir(), 'catalog-cache.json'),
+      bundledCatalogPath: getCatalogPath(),
+      forceRefresh,
+    });
+    return res.manifests;
   });
 
   ipcMain.handle('github:fetchLatestRelease', async (_ev, repo: string) => {
@@ -1158,16 +1521,20 @@ app.whenReady().then(() => {
 
   registerIpcHandlers();
   createWindow();
+  setupTray();
+  applyStartWithWindows(store.getSettings().startWithWindows);
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-    }
+    showMainWindow();
   });
 });
 
+app.on('before-quit', () => {
+  isQuitting = true;
+});
+
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' && !store?.getSettings().minimizeToTray) {
     app.quit();
   }
 });

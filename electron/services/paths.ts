@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -93,9 +94,46 @@ export function measurePath(targetPath: string): {
   return { exists: true, isDirectory: true, filesCount, totalBytes };
 }
 
+export function registryKeyExists(keyPath: string): boolean {
+  if (process.platform !== 'win32' || !keyPath.trim()) return false;
+  try {
+    execFileSync('reg.exe', ['query', keyPath.trim()], { stdio: 'ignore', windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function exportRegistryKey(keyPath: string, outputRegFile: string): boolean {
+  if (process.platform !== 'win32' || !keyPath.trim()) return false;
+  if (!registryKeyExists(keyPath)) return false;
+  fs.mkdirSync(path.dirname(outputRegFile), { recursive: true });
+  execFileSync('reg.exe', ['export', keyPath.trim(), outputRegFile, '/y'], {
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  return fs.existsSync(outputRegFile);
+}
+
+export function importRegistryFile(regFilePath: string): void {
+  if (process.platform !== 'win32' || !fs.existsSync(regFilePath)) return;
+  execFileSync('reg.exe', ['import', regFilePath], { stdio: 'ignore', windowsHide: true });
+}
+
 export function inspectGamePaths(game: GameEntry, customEnv?: Partial<PathEnv>): ResolvedPathStatus[] {
   const env: PathEnv = { ...getDefaultPathEnv(game.installDir), ...customEnv };
   return game.paths.map((mapping) => {
+    if (mapping.kind === 'registry') {
+      const exists = registryKeyExists(mapping.template);
+      return {
+        mapping,
+        resolvedPath: mapping.template.trim(),
+        exists,
+        isDirectory: false,
+        filesCount: exists ? 1 : 0,
+        totalBytes: 0,
+      };
+    }
     const resolvedPath = resolvePathTemplate(mapping.template, env);
     const stats = measurePath(resolvedPath);
     return {

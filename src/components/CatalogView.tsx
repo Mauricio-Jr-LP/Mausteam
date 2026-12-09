@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, FolderPlus, GitBranch, Search, Sparkles } from 'lucide-react';
+import { Download, FolderPlus, GitBranch, RefreshCw, Search, Sparkles } from 'lucide-react';
 import type { AppSettings, CatalogManifest, GameEntry, GitHubReleaseInfo } from '../../shared/types';
 import { formatBytes, slugify } from '../utils/format';
 
@@ -9,6 +9,7 @@ interface CatalogViewProps {
   settings: AppSettings;
   onInstallComplete: (game: GameEntry) => Promise<void>;
   onLinkLocalFromTemplate: (template: Partial<GameEntry>) => void;
+  onRefreshCatalog: () => Promise<void>;
   onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
 }
 
@@ -18,8 +19,10 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   settings,
   onInstallComplete,
   onLinkLocalFromTemplate,
+  onRefreshCatalog,
   onNotify,
 }) => {
+  const [refreshingCatalog, setRefreshingCatalog] = useState(false);
   const [customRepo, setCustomRepo] = useState('');
   const [customRelease, setCustomRelease] = useState<GitHubReleaseInfo | null>(null);
   const [customAsset, setCustomAsset] = useState('');
@@ -105,9 +108,26 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
         <div>
           <h1 className="page-title">Catálogo & Instalador GitHub</h1>
           <p className="page-subtitle">
-            Instale PC ports diretamente das GitHub Releases ou vincule uma pasta local com caminhos de save e mods já configurados.
+            Instale PC ports diretamente das GitHub Releases ou vincule uma pasta local com caminhos de save e mods já configurados (catálogo atualizado online pelo GitHub).
           </p>
         </div>
+        <button
+          className="btn"
+          disabled={refreshingCatalog}
+          onClick={async () => {
+            setRefreshingCatalog(true);
+            try {
+              await onRefreshCatalog();
+              onNotify('success', 'Catálogo atualizado a partir do GitHub!');
+            } catch (err) {
+              onNotify('error', (err as Error).message);
+            } finally {
+              setRefreshingCatalog(false);
+            }
+          }}
+        >
+          <RefreshCw size={15} /> {refreshingCatalog ? 'Atualizando...' : 'Atualizar Catálogo Online'}
+        </button>
       </div>
 
       {/* Custom GitHub Repo Installer */}
@@ -242,6 +262,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                         coverColor: item.coverColor,
                         managementMode: item.managementMode,
                         executable: item.defaultExecutable || '',
+                        processName: item.defaultProcessName,
                         paths: item.paths,
                         github: item.githubRepo
                           ? { repo: item.githubRepo, assetPattern: item.assetPattern }

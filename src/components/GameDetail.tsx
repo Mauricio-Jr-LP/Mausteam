@@ -23,6 +23,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Star,
   Trash2,
 } from 'lucide-react';
 import type {
@@ -31,6 +32,7 @@ import type {
   GitHubReleaseInfo,
   ModEntry,
   ModManagerMode,
+  ModPreset,
   ResolvedPathStatus,
   SnapshotMeta,
 } from '../../shared/types';
@@ -43,6 +45,8 @@ interface GameDetailProps {
   onBack: () => void;
   onEdit: () => void;
   onDelete: () => Promise<void>;
+  onLaunchRequest: (game: GameEntry) => Promise<void>;
+  onToggleFavorite: (game: GameEntry) => Promise<void>;
   onRefreshState: () => Promise<void>;
   onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
 }
@@ -56,6 +60,8 @@ export const GameDetail: React.FC<GameDetailProps> = ({
   onBack,
   onEdit,
   onDelete,
+  onLaunchRequest,
+  onToggleFavorite,
   onRefreshState,
   onNotify,
 }) => {
@@ -73,6 +79,8 @@ export const GameDetail: React.FC<GameDetailProps> = ({
     mode: 'standard',
     mods: [],
   });
+  const [modPresets, setModPresets] = useState<ModPreset[]>([]);
+  const [newPresetName, setNewPresetName] = useState('');
   const [editingMod, setEditingMod] = useState<string | null>(null);
   const [modUrlDraft, setModUrlDraft] = useState('');
   const [modVersionDraft, setModVersionDraft] = useState('');
@@ -96,16 +104,18 @@ export const GameDetail: React.FC<GameDetailProps> = ({
 
   const loadDetails = useCallback(async () => {
     try {
-      const [pathsRes, snapsRes, modsRes, buildRes] = await Promise.all([
+      const [pathsRes, snapsRes, modsRes, buildRes, presetsRes] = await Promise.all([
         window.mausteam.inspectPaths(game.id),
         window.mausteam.listSnapshots(game.id),
         window.mausteam.listMods(game.id),
         window.mausteam.getGameBuildInfo(game.id),
+        window.mausteam.listModPresets(game.id),
       ]);
       setPathStatuses(pathsRes);
       setSnapshots(snapsRes);
       setModsState(modsRes);
       setBuildInfo(buildRes);
+      setModPresets(presetsRes);
     } catch (err) {
       onNotify('error', (err as Error).message);
     }
@@ -116,20 +126,8 @@ export const GameDetail: React.FC<GameDetailProps> = ({
   }, [loadDetails, game]);
 
   const handleLaunch = async () => {
-    try {
-      const res = await window.mausteam.launchGame(game.id);
-      if (res.autoRestoredFromMachine) {
-        await Promise.all([loadDetails(), onRefreshState()]);
-        onNotify(
-          'success',
-          `Save mais recente de ${res.autoRestoredFromMachine} sincronizado automaticamente! Iniciando ${game.name}...`
-        );
-      } else {
-        onNotify('info', `Iniciando ${game.name}...`);
-      }
-    } catch (err) {
-      onNotify('error', (err as Error).message);
-    }
+    await onLaunchRequest(game);
+    await loadDetails();
   };
 
   const handleBackupNow = async () => {
@@ -317,6 +315,56 @@ export const GameDetail: React.FC<GameDetailProps> = ({
     }
   };
 
+  const handleSavePreset = async () => {
+    if (!newPresetName.trim()) return;
+    try {
+      const next = await window.mausteam.saveModPreset(game.id, newPresetName.trim());
+      setModPresets(next);
+      setNewPresetName('');
+      onNotify('success', 'Preset de mods salvo (e sincronizado com o Cofre)!');
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    }
+  };
+
+  const handleApplyPreset = async (preset: ModPreset) => {
+    setBusy(true);
+    try {
+      const updated = await window.mausteam.applyModPreset(game.id, preset.id);
+      setModsState((prev) => ({ ...prev, mods: updated }));
+      onNotify('success', `Preset "${preset.name}" aplicado!`);
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeletePreset = async (presetId: string) => {
+    try {
+      const next = await window.mausteam.deleteModPreset(game.id, presetId);
+      setModPresets(next);
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    }
+  };
+
+  const handleReinstallFromLockfile = async () => {
+    setBusy(true);
+    try {
+      const res = await window.mausteam.reinstallModsFromLockfile(game.id);
+      await loadDetails();
+      const summary = `${res.installed.length} baixado(s), ${res.skipped.length} já instalado(s)${
+        res.failed.length > 0 ? `, ${res.failed.length} com erro` : ''
+      }.`;
+      onNotify(res.failed.length > 0 ? 'info' : 'success', `Lockfile processado: ${summary}`);
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSaveModMeta = async (fileName: string) => {
     try {
       const updated = await window.mausteam.updateModMetadata(game.id, fileName, {
@@ -405,6 +453,18 @@ export const GameDetail: React.FC<GameDetailProps> = ({
           <ArrowLeft size={16} /> Voltar para Biblioteca
         </button>
         <div className="toolbar">
+          <button
+            className="btn btn-sm"
+            onClick={() => onToggleFavorite(game)}
+            title={game.favorite ? 'Remover dos favoritos' : 'Marcar como favorito'}
+          >
+            <Star
+              size={14}
+              color={game.favorite ? '#fbbf24' : 'currentColor'}
+              fill={game.favorite ? '#fbbf24' : 'none'}
+            />{' '}
+            {game.favorite ? 'Favorito' : 'Favoritar'}
+          </button>
           <button className="btn btn-sm" onClick={handleChangeCoverPhoto}>
             <Image size={14} /> Alterar Foto
           </button>
@@ -581,7 +641,7 @@ export const GameDetail: React.FC<GameDetailProps> = ({
                         )}
                       </div>
                     </div>
-                    {st.exists && (
+                    {st.exists && st.mapping.kind !== 'registry' && (
                       <button
                         className="btn btn-sm"
                         onClick={() =>
@@ -688,6 +748,9 @@ export const GameDetail: React.FC<GameDetailProps> = ({
                   <button className="btn btn-sm" disabled={busy} onClick={handleInstallModFolder}>
                     <FolderPlus size={14} /> Adicionar Pasta
                   </button>
+                  <button className="btn btn-sm" disabled={busy} onClick={handleReinstallFromLockfile}>
+                    <Download size={14} /> Baixar do Lockfile
+                  </button>
                   <button className="btn btn-sm" onClick={handleOpenModsDir}>
                     <FolderOpen size={14} /> Abrir Pasta
                   </button>
@@ -712,6 +775,79 @@ export const GameDetail: React.FC<GameDetailProps> = ({
               }}
             >
               Modo compatível com <strong>HedgeModManager</strong> ativo: ao instalar, ativar, desativar ou reordenar mods com <span className="mono">mod.ini</span>, o MauSteam gera automaticamente <span className="mono">mods/ModsDB.ini</span> e <span className="mono">cpkredir.ini</span> — você não precisa abrir o HedgeModManager!
+            </div>
+          )}
+
+          {/* Mod Presets Bar */}
+          {modsState.modsDir && (
+            <div
+              style={{
+                padding: '12px 14px',
+                borderRadius: 12,
+                background: 'rgba(11, 15, 23, 0.55)',
+                border: '1px solid var(--border)',
+                marginBottom: 14,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: 13 }}>Presets de Mods (troque combinações em 1 clique)</strong>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    className="input"
+                    style={{ width: 210, padding: '5px 10px', fontSize: 12.5 }}
+                    placeholder="Nome do preset (ex.: Super Sonic)"
+                    value={newPresetName}
+                    onChange={(e) => setNewPresetName(e.target.value)}
+                  />
+                  <button
+                    className="btn btn-sm"
+                    disabled={!newPresetName.trim()}
+                    onClick={handleSavePreset}
+                  >
+                    <Save size={13} /> Salvar Atual
+                  </button>
+                </div>
+              </div>
+              {modPresets.length > 0 && (
+                <div className="tags-row">
+                  {modPresets.map((preset) => (
+                    <div
+                      key={preset.id}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        background: 'rgba(59, 130, 246, 0.14)',
+                        border: '1px solid rgba(59, 130, 246, 0.3)',
+                        borderRadius: 99,
+                        padding: '3px 8px',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        style={{ border: 'none', background: 'transparent', color: '#93c5fd', fontSize: 12, fontWeight: 600 }}
+                        disabled={busy}
+                        onClick={() => handleApplyPreset(preset)}
+                        title={`Aplicar preset (${preset.enabledFileNames.length} mods ativos)`}
+                      >
+                        {preset.name} ({preset.enabledFileNames.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePreset(preset.id)}
+                        style={{ border: 'none', background: 'transparent', color: '#94a3b8', fontSize: 11 }}
+                        title="Excluir preset"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

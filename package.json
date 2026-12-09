@@ -1,7 +1,7 @@
 {
   "name": "mausteam",
   "productName": "MauSteam",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Hub de jogos fan-made e PC ports com saves, configs e mods portáteis",
   "main": "dist-electron/main.cjs",
   "scripts": {

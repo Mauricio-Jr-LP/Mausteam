@@ -1,10 +1,13 @@
-export type PathKind = 'save' | 'config' | 'mod';
+export type PathKind = 'save' | 'config' | 'mod' | 'registry';
 
 export interface PathMapping {
   id: string;
   label: string;
   kind: PathKind;
-  /** Supports placeholders: {GAME_DIR}, {APPDATA}, {LOCALAPPDATA}, {DOCUMENTS}, {USERPROFILE} */
+  /**
+   * For files/folders: supports {GAME_DIR}, {APPDATA}, {LOCALAPPDATA}, {LOCALLOW}, {DOCUMENTS}, {USERPROFILE}.
+   * For registry: Windows Registry key path e.g. HKCU\Software\MyDev\MyGame
+   */
   template: string;
 }
 
@@ -24,12 +27,16 @@ export interface GameEntry {
   subtitle?: string;
   description?: string;
   tags: string[];
+  favorite?: boolean;
+  collections?: string[];
   coverColor: string;
   coverUrl?: string;
   /** 'full' = launcher + backup; 'sync-only' = only saves, configs & mods (e.g. Steam games) */
   managementMode?: GameManagementMode;
   installDir: string;
   executable: string;
+  /** Optional process image name (e.g. SonicFrontiers.exe) for Steam/Epic URI games */
+  processName?: string;
   launchArgs?: string;
   paths: PathMapping[];
   github?: GitHubSource;
@@ -39,6 +46,7 @@ export interface GameEntry {
   lastPlayedAt?: string;
   lastBackupAt?: string;
   lastSyncedSnapshotId?: string;
+  lastLocalSaveHash?: string;
   createdAt: string;
   notes?: string;
 }
@@ -54,6 +62,7 @@ export interface CatalogManifest {
   githubRepo?: string;
   assetPattern?: string;
   defaultExecutable?: string;
+  defaultProcessName?: string;
   defaultFolderName: string;
   requiresOriginalAssets?: boolean;
   setupNotes?: string;
@@ -76,6 +85,14 @@ export interface ModEntry {
   version?: string;
   notes?: string;
   order: number;
+}
+
+export interface ModPreset {
+  id: string;
+  name: string;
+  createdAt: string;
+  enabledFileNames: string[];
+  order: string[];
 }
 
 export interface ModsLockfile {
@@ -107,7 +124,18 @@ export interface SnapshotMeta {
   filesCount: number;
   totalBytes: number;
   includedKinds: PathKind[];
+  contentHash?: string;
   note?: string;
+}
+
+export interface SaveConflictInfo {
+  gameId: string;
+  gameName: string;
+  localHash: string;
+  localLatestMtime?: string;
+  localFilesCount: number;
+  localTotalBytes: number;
+  remoteSnapshot: SnapshotMeta;
 }
 
 export interface GitSyncConfig {
@@ -154,6 +182,8 @@ export interface PortableGameStats {
   lastPlayedAt?: string;
   lastBackupAt?: string;
   createdAt?: string;
+  favorite?: boolean;
+  collections?: string[];
 }
 
 export interface PortableHubMetadata {
@@ -180,6 +210,11 @@ export interface AppSettings {
   autoRestoreOnLaunch: boolean;
   maxSnapshotsPerGame: number;
   includeModsInSnapshot: boolean;
+  catalogUrl?: string;
+  steamGridDbApiKey?: string;
+  minimizeToTray?: boolean;
+  startWithWindows?: boolean;
+  appUpdateRepo?: string;
   gitSync?: GitSyncConfig;
 }
 
@@ -214,6 +249,24 @@ export interface GitHubReleaseInfo {
   assets: GitHubReleaseAsset[];
 }
 
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  downloadUrl?: string;
+  assetName?: string;
+  notes?: string;
+}
+
+export interface CoverSearchResult {
+  id: string;
+  title: string;
+  imageUrl: string;
+  thumbUrl?: string;
+  source: 'steam' | 'steamgriddb';
+}
+
 export interface InstallProgressEvent {
   taskId: string;
   gameName: string;
@@ -228,6 +281,7 @@ export interface RunningGameEvent {
   autoRestoredFromMachine?: string;
   autoRestoredSnapshotId?: string;
   backupTriggered?: boolean;
+  backupSkippedDuplicate?: boolean;
   backupSnapshotId?: string;
   error?: string;
 }

@@ -49,6 +49,9 @@ export const VaultView: React.FC<VaultViewProps> = ({
   const [vaultGames, setVaultGames] = useState<VaultGameSummary[]>([]);
   const [busy, setBusy] = useState(false);
 
+  // Batch restore selection (for games from another PC)
+  const [selectedBatchIds, setSelectedBatchIds] = useState<Set<string>>(new Set());
+
   // .maupack single-game import
   const [packPreview, setPackPreview] = useState<MaupackPreview | null>(null);
   const [targetGameId, setTargetGameId] = useState('');
@@ -197,6 +200,40 @@ export const VaultView: React.FC<VaultViewProps> = ({
           res.restoredEntries > 0 ? ` + saves restaurados!` : '!'
         }`
       );
+    } catch (err) {
+      onNotify('error', (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleBatchSelection = (gameId: string) => {
+    setSelectedBatchIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(gameId)) next.delete(gameId);
+      else next.add(gameId);
+      return next;
+    });
+  };
+
+  const handleBatchRestore = async () => {
+    const ids = Array.from(selectedBatchIds);
+    if (ids.length === 0) return;
+    setBusy(true);
+    try {
+      const res = await window.mausteam.installBatchFromVault(ids);
+      setSelectedBatchIds(new Set());
+      await Promise.all([loadVault(), onRefreshState()]);
+      if (res.failed.length > 0) {
+        onNotify(
+          'error',
+          `Instalados ${res.installed.length} jogo(s), mas falhou em: ${res.failed
+            .map((f) => `${f.gameId} (${f.error})`)
+            .join('; ')}`
+        );
+      } else {
+        onNotify('success', `Restauração em lote concluída! ${res.installed.length} jogo(s) instalados + saves restaurados.`);
+      }
     } catch (err) {
       onNotify('error', (err as Error).message);
     } finally {
@@ -536,11 +573,36 @@ export const VaultView: React.FC<VaultViewProps> = ({
           )}
 
           <div className="panel">
-            <div className="panel-header">
+            <div className="panel-header" style={{ flexWrap: 'wrap' }}>
               <h3 className="panel-title">Jogos Encontrados no Cofre ({vaultGames.length})</h3>
-              <button className="btn btn-sm" onClick={loadVault}>
-                <RefreshCw size={13} /> Re-escanear Cofre
-              </button>
+              <div className="toolbar">
+                {vaultGames.some((g) => !g.inLocalLibrary) && (
+                  <>
+                    <button
+                      className="btn btn-sm"
+                      onClick={() =>
+                        setSelectedBatchIds(
+                          new Set(vaultGames.filter((g) => !g.inLocalLibrary).map((g) => g.gameId))
+                        )
+                      }
+                    >
+                      Selecionar Não Instalados
+                    </button>
+                    {selectedBatchIds.size > 0 && (
+                      <button
+                        className="btn btn-primary btn-sm"
+                        disabled={busy}
+                        onClick={handleBatchRestore}
+                      >
+                        <Download size={13} /> Restaurar {selectedBatchIds.size} em Lote
+                      </button>
+                    )}
+                  </>
+                )}
+                <button className="btn btn-sm" onClick={loadVault}>
+                  <RefreshCw size={13} /> Re-escanear Cofre
+                </button>
+              </div>
             </div>
 
             {vaultGames.length === 0 ? (
@@ -555,6 +617,14 @@ export const VaultView: React.FC<VaultViewProps> = ({
               <div className="list-stack">
                 {vaultGames.map((item) => (
                   <div key={item.gameId} className="list-row">
+                    {!item.inLocalLibrary && (
+                      <input
+                        type="checkbox"
+                        checked={selectedBatchIds.has(item.gameId)}
+                        onChange={() => toggleBatchSelection(item.gameId)}
+                        title="Selecionar para restauração em lote"
+                      />
+                    )}
                     <div className="list-row-main">
                       <div className="list-row-title" style={{ flexWrap: 'wrap' }}>
                         {item.inLocalLibrary ? (

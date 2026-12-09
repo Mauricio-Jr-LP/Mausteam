@@ -11,6 +11,10 @@ export function getDefaultSettings(): AppSettings {
     autoRestoreOnLaunch: true,
     maxSnapshotsPerGame: 10,
     includeModsInSnapshot: false,
+    catalogUrl: 'https://raw.githubusercontent.com/Mauricio-Jr-LP/Mausteam/main/catalog/manifests.json',
+    appUpdateRepo: 'Mauricio-Jr-LP/Mausteam',
+    minimizeToTray: true,
+    startWithWindows: false,
   };
 }
 

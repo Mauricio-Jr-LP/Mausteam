@@ -1,6 +1,8 @@
 import type {
   AppSettings,
+  AppUpdateInfo,
   CatalogManifest,
+  CoverSearchResult,
   GameBuildMeta,
   GameEntry,
   GitHubReleaseInfo,
@@ -11,9 +13,11 @@ import type {
   MaupackPreview,
   ModEntry,
   ModManagerMode,
+  ModPreset,
   PathMapping,
   ResolvedPathStatus,
   RunningGameEvent,
+  SaveConflictInfo,
   SnapshotMeta,
   SnapshotReason,
   StorageInfo,
@@ -30,6 +34,8 @@ export interface MausteamBridge {
   updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
   getStorageInfo(): Promise<StorageInfo>;
   syncHubMetadata(): Promise<{ changedGamesCount: number; hadVaultMeta: boolean }>;
+  checkAppUpdate(): Promise<AppUpdateInfo>;
+  downloadAppUpdate(downloadUrl: string, assetName: string): Promise<string>;
   pickDirectory(defaultPath?: string): Promise<string | null>;
   pickFile(
     filters?: Array<{ name: string; extensions: string[] }>,
@@ -48,11 +54,20 @@ export interface MausteamBridge {
   removeGameCover(gameId: string): Promise<void>;
   scanDirectory(dirPath: string): Promise<{ executables: string[]; suggestedPaths: PathMapping[] }>;
   inspectPaths(gameId: string): Promise<ResolvedPathStatus[]>;
-  launchGame(gameId: string): Promise<{
+  checkSaveConflict(gameId: string): Promise<SaveConflictInfo | null>;
+  resolveSaveConflict(
+    gameId: string,
+    choice: 'local' | 'remote'
+  ): Promise<{ resolved: 'local' | 'remote'; snapshotId?: string }>;
+  launchGame(
+    gameId: string,
+    options?: { skipAutoRestore?: boolean }
+  ): Promise<{
     pid?: number;
     autoRestoredFromMachine?: string;
     autoRestoredSnapshotId?: string;
     launchedExternalUri?: boolean;
+    watchingProcess?: string;
   }>;
 
   createSnapshot(
@@ -151,8 +166,21 @@ export interface MausteamBridge {
   ): Promise<{ installedName: string; mods: ModEntry[]; mode: ModManagerMode }>;
   reorderMod(gameId: string, fileName: string, direction: 'up' | 'down'): Promise<ModEntry[]>;
   deleteMod(gameId: string, fileName: string): Promise<ModEntry[]>;
+  listModPresets(gameId: string): Promise<ModPreset[]>;
+  saveModPreset(gameId: string, presetName: string): Promise<ModPreset[]>;
+  applyModPreset(gameId: string, presetId: string): Promise<ModEntry[]>;
+  deleteModPreset(gameId: string, presetId: string): Promise<ModPreset[]>;
+  reinstallModsFromLockfile(
+    gameId: string
+  ): Promise<{ installed: string[]; skipped: string[]; failed: Array<{ name: string; error: string }> }>;
 
-  getCatalog(): Promise<CatalogManifest[]>;
+  searchOnlineCovers(query: string): Promise<CoverSearchResult[]>;
+  setGameCoverFromUrl(gameId: string, imageUrl: string): Promise<string>;
+  installBatchFromVault(
+    gameIds: string[]
+  ): Promise<{ installed: string[]; failed: Array<{ gameId: string; error: string }> }>;
+
+  getCatalog(forceRefresh?: boolean): Promise<CatalogManifest[]>;
   fetchGitHubRelease(repo: string): Promise<GitHubReleaseInfo>;
   installFromGitHub(payload: {
     id: string;

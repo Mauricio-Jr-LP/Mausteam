@@ -1,6 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { FolderOpen, Image, Plus, Search, Trash2, X } from 'lucide-react';
-import type { GameEntry, GameManagementMode, PathKind, PathMapping } from '../../shared/types';
+import { FolderOpen, Image, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
+import type {
+  CoverSearchResult,
+  GameEntry,
+  GameManagementMode,
+  PathKind,
+  PathMapping,
+} from '../../shared/types';
 import { COVER_PRESETS, getCoverStyle, slugify } from '../utils/format';
 
 interface GameModalProps {
@@ -25,12 +31,17 @@ export const GameModal: React.FC<GameModalProps> = ({
   const [subtitle, setSubtitle] = useState(initial?.subtitle || '');
   const [installDir, setInstallDir] = useState(initial?.installDir || '');
   const [executable, setExecutable] = useState(initial?.executable || '');
+  const [processName, setProcessName] = useState(initial?.processName || '');
   const [launchArgs, setLaunchArgs] = useState(initial?.launchArgs || '');
   const [githubRepo, setGithubRepo] = useState(initial?.github?.repo || '');
   const [backupUrl, setBackupUrl] = useState(initial?.backupUrl || '');
   const [tagsText, setTagsText] = useState((initial?.tags || ['Fan Port']).join(', '));
+  const [collectionsText, setCollectionsText] = useState((initial?.collections || []).join(', '));
   const [coverColor, setCoverColor] = useState(initial?.coverColor || COVER_PRESETS[0]);
   const [coverUrl, setCoverUrl] = useState(initial?.coverUrl || '');
+  const [coverQuery, setCoverQuery] = useState(initial?.name || '');
+  const [coverResults, setCoverResults] = useState<CoverSearchResult[]>([]);
+  const [searchingCovers, setSearchingCovers] = useState(false);
   const [notes, setNotes] = useState(initial?.notes || '');
   const [paths, setPaths] = useState<PathMapping[]>(initial?.paths || []);
   const [detectedExes, setDetectedExes] = useState<string[]>([]);
@@ -110,15 +121,52 @@ export const GameModal: React.FC<GameModalProps> = ({
     setCoverUrl('');
   };
 
+  const handleSearchOnlineCovers = async () => {
+    const q = (coverQuery || name).trim();
+    if (!q) return;
+    setSearchingCovers(true);
+    setError('');
+    try {
+      const res = await window.mausteam.searchOnlineCovers(q);
+      setCoverResults(res);
+      if (res.length === 0) {
+        setError('Nenhuma capa encontrada online para esse termo. Tente outro nome ou configure a chave SteamGridDB em Configurações.');
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSearchingCovers(false);
+    }
+  };
+
+  const handleSelectOnlineCover = async (imageUrl: string) => {
+    const gameId = initial?.id || slugify(name || 'jogo');
+    try {
+      const savedUrl = await window.mausteam.setGameCoverFromUrl(gameId, imageUrl);
+      setCoverUrl(savedUrl);
+      setCoverResults([]);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
   const addPathRow = (kind: PathKind) => {
     const defaultTpl =
       kind === 'save'
         ? '{GAME_DIR}/SaveData'
         : kind === 'config'
           ? '{GAME_DIR}/config.ini'
-          : '{GAME_DIR}/mods';
+          : kind === 'registry'
+            ? 'HKCU\\Software\\MeuDev\\MeuJogo'
+            : '{GAME_DIR}/mods';
     const defaultLabel =
-      kind === 'save' ? 'Saves' : kind === 'config' ? 'Configurações' : 'Pasta de Mods';
+      kind === 'save'
+        ? 'Saves'
+        : kind === 'config'
+          ? 'Configurações'
+          : kind === 'registry'
+            ? 'Registro Windows'
+            : 'Pasta de Mods';
 
     setPaths((prev) => [
       ...prev,
@@ -171,11 +219,17 @@ export const GameModal: React.FC<GameModalProps> = ({
           .split(',')
           .map((t) => t.trim())
           .filter(Boolean),
+        favorite: initial?.favorite,
+        collections: collectionsText
+          .split(',')
+          .map((c) => c.trim())
+          .filter(Boolean),
         coverColor,
         coverUrl: coverUrl.trim() || undefined,
         managementMode,
         installDir: installDir.trim(),
         executable: executable.trim(),
+        processName: processName.trim() || undefined,
         launchArgs: launchArgs.trim() || undefined,
         paths: paths.filter((p) => p.template.trim().length > 0),
         github: githubRepo.trim()
@@ -329,12 +383,46 @@ export const GameModal: React.FC<GameModalProps> = ({
             </div>
 
             <div>
-              <label className="field-label">Argumentos de Inicialização (opcional)</label>
+              <label className="field-label">
+                {managementMode === 'sync-only'
+                  ? 'Nome do Processo para Auto-Backup (ex.: SonicFrontiers.exe)'
+                  : 'Argumentos de Inicialização (opcional)'}
+              </label>
+              {managementMode === 'sync-only' ? (
+                <input
+                  className="input mono"
+                  value={processName}
+                  onChange={(e) => setProcessName(e.target.value)}
+                  placeholder="SonicFrontiers.exe (monitora quando fechar na Steam)"
+                />
+              ) : (
+                <input
+                  className="input"
+                  value={launchArgs}
+                  onChange={(e) => setLaunchArgs(e.target.value)}
+                  placeholder="--fullscreen"
+                />
+              )}
+            </div>
+          </div>
+
+          <div className="form-row-2">
+            <div>
+              <label className="field-label">Coleções (separadas por vírgula — ex.: Sonic, Steam)</label>
               <input
                 className="input"
-                value={launchArgs}
-                onChange={(e) => setLaunchArgs(e.target.value)}
-                placeholder="--fullscreen"
+                value={collectionsText}
+                onChange={(e) => setCollectionsText(e.target.value)}
+                placeholder="Sonic, Favoritos, Zerados"
+              />
+            </div>
+            <div>
+              <label className="field-label">Tags (separadas por vírgula)</label>
+              <input
+                className="input"
+                value={tagsText}
+                onChange={(e) => setTagsText(e.target.value)}
+                placeholder="Sonic, PC Port, Local"
               />
             </div>
           </div>
@@ -350,28 +438,15 @@ export const GameModal: React.FC<GameModalProps> = ({
               />
             </div>
             <div>
-              <label className="field-label">Tags (separadas por vírgula)</label>
+              <label className="field-label">
+                URL do Backup Completo (.zip / Drive / MEGA — jogos 5 GB+)
+              </label>
               <input
-                className="input"
-                value={tagsText}
-                onChange={(e) => setTagsText(e.target.value)}
-                placeholder="Sonic, PC Port, Local"
+                className="input mono"
+                value={backupUrl}
+                onChange={(e) => setBackupUrl(e.target.value)}
+                placeholder="https://drive.google.com/file/d/..."
               />
-            </div>
-          </div>
-
-          <div>
-            <label className="field-label">
-              URL do Backup Completo do Jogo (.zip / Google Drive / MEGA / Dropbox / R2 — ideal para jogos grandes 5 GB+)
-            </label>
-            <input
-              className="input mono"
-              value={backupUrl}
-              onChange={(e) => setBackupUrl(e.target.value)}
-              placeholder="https://drive.google.com/file/d/... ou https://meu-servidor/sonic-unleashed.zip"
-            />
-            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 4 }}>
-              Fica salvo no Cofre (<span className="mono">profile.json</span>) ocupando apenas alguns bytes — no PC novo você baixa o jogo pronto sem precisar subir 9 GB no GitHub/OneDrive!
             </div>
           </div>
 
@@ -401,17 +476,83 @@ export const GameModal: React.FC<GameModalProps> = ({
               <div className="game-card-title">{name || 'Prévia da Capa'}</div>
             </div>
 
-            <div className="input-with-btn" style={{ marginBottom: 10 }}>
+            <div className="input-with-btn" style={{ marginBottom: 8 }}>
               <button type="button" className="btn btn-primary" onClick={handlePickCoverImage}>
-                <Image size={15} /> Escolher Foto do PC
+                <Image size={15} /> Foto do PC
               </button>
               <input
                 className="input"
-                value={coverUrl.startsWith('mausteam-media://') ? '' : coverUrl}
-                onChange={(e) => setCoverUrl(e.target.value)}
-                placeholder="...ou cole uma URL de imagem (https://...)"
+                value={coverQuery}
+                onChange={(e) => setCoverQuery(e.target.value)}
+                placeholder="Buscar capa online (Steam / SteamGridDB)..."
               />
+              <button
+                type="button"
+                className="btn"
+                disabled={searchingCovers}
+                onClick={handleSearchOnlineCovers}
+              >
+                <Sparkles size={14} /> {searchingCovers ? 'Buscando...' : 'Buscar Online'}
+              </button>
             </div>
+
+            {coverResults.length > 0 && (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))',
+                  gap: 8,
+                  marginBottom: 10,
+                  padding: 10,
+                  background: 'rgba(11,15,23,0.65)',
+                  borderRadius: 10,
+                  border: '1px solid var(--border)',
+                }}
+              >
+                {coverResults.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleSelectOnlineCover(item.imageUrl)}
+                    style={{
+                      border: '1px solid var(--border)',
+                      borderRadius: 8,
+                      overflow: 'hidden',
+                      background: '#0f172a',
+                      padding: 0,
+                      textAlign: 'left',
+                    }}
+                    title={`Selecionar capa: ${item.title}`}
+                  >
+                    <img
+                      src={item.thumbUrl || item.imageUrl}
+                      alt={item.title}
+                      style={{ width: '100%', height: 64, objectFit: 'cover', display: 'block' }}
+                    />
+                    <div
+                      style={{
+                        fontSize: 10.5,
+                        padding: '4px 6px',
+                        color: 'var(--text-secondary)',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {item.title}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <input
+              className="input"
+              style={{ marginBottom: 10 }}
+              value={coverUrl.startsWith('mausteam-media://') ? '' : coverUrl}
+              onChange={(e) => setCoverUrl(e.target.value)}
+              placeholder="...ou cole uma URL direta de imagem (https://...)"
+            />
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>Cor de fundo (fallback):</span>
@@ -446,6 +587,9 @@ export const GameModal: React.FC<GameModalProps> = ({
                 </button>
                 <button type="button" className="btn btn-sm" onClick={() => addPathRow('mod')}>
                   <Plus size={13} /> Mods
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => addPathRow('registry')}>
+                  <Plus size={13} /> Registro
                 </button>
               </div>
             </div>
@@ -483,6 +627,7 @@ export const GameModal: React.FC<GameModalProps> = ({
                       <option value="save">Save</option>
                       <option value="config">Config</option>
                       <option value="mod">Mods</option>
+                      <option value="registry">Registro</option>
                     </select>
                     <input
                       className="input"

@@ -261,6 +261,7 @@
     "coverColor": "linear-gradient(135deg, #0f172a 0%, #0369a1 50%, #38bdf8 100%)",
     "managementMode": "sync-only",
     "defaultExecutable": "steam://rungameid/1237320",
+    "defaultProcessName": "SonicFrontiers.exe",
     "defaultFolderName": "SonicFrontiers",
     "setupNotes": "No modo 'Apenas Saves, Configs & Mods', a pasta do jogo é opcional (aponte para a pasta da Steam se quiser gerenciar ModsDB.ini/mods por aqui). O comando 'steam://rungameid/1237320' abre o jogo pela Steam com auto-sync de saves antes!",
     "paths": [

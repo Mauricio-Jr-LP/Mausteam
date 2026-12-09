@@ -2,12 +2,22 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { GameEntry, ModEntry, ModManagerMode, ModsLockfile } from '../../shared/types';
+import type {
+  GameEntry,
+  InstallProgressEvent,
+  ModEntry,
+  ModManagerMode,
+  ModPreset,
+  ModsLockfile,
+} from '../../shared/types';
 import { extractLocalGameArchive } from './bundles';
+import { fetchLatestGitHubRelease, pickRecommendedWindowsAsset } from './github';
+import { downloadFileStreaming } from './online';
 import { getDefaultPathEnv, measurePath, resolvePathTemplate, type PathEnv } from './paths';
 
 const DISABLED_DIR_NAME = '_mausteam_disabled';
 const LOCKFILE_NAME = 'mods.lock.json';
+const PRESETS_FILE_NAME = 'mod-presets.json';
 const MODS_DB_NAME = 'ModsDB.ini';
 const CPKREDIR_NAME = 'cpkredir.ini';
 
@@ -322,6 +332,7 @@ export function listMods(game: GameEntry, customEnv?: Partial<PathEnv>): {
   const ignoredNames = new Set([
     DISABLED_DIR_NAME,
     LOCKFILE_NAME,
+    PRESETS_FILE_NAME,
     MODS_DB_NAME,
     'ModsDB.ini.bak',
     'desktop.ini',
@@ -644,4 +655,243 @@ export function ensureModsDir(game: GameEntry, customEnv?: Partial<PathEnv>): st
   }
   fs.mkdirSync(modsDir, { recursive: true });
   return modsDir;
+}
+
+// ============================================================
+// Mod Presets (save & switch entire mod loadouts in 1 click)
+// ============================================================
+
+function getPresetsPaths(game: GameEntry, vaultDir?: string, customEnv?: Partial<PathEnv>): {
+  localPath: string | null;
+  vaultPath: string | null;
+} {
+  const modsDir = getPrimaryModsDir(game, customEnv);
+  return {
+    localPath: modsDir ? path.join(modsDir, PRESETS_FILE_NAME) : null,
+    vaultPath: vaultDir ? path.join(vaultDir, 'games', game.id, PRESETS_FILE_NAME) : null,
+  };
+}
+
+export function listModPresets(
+  game: GameEntry,
+  vaultDir?: string,
+  customEnv?: Partial<PathEnv>
+): ModPreset[] {
+  const { localPath, vaultPath } = getPresetsPaths(game, vaultDir, customEnv);
+  for (const p of [localPath, vaultPath]) {
+    if (p && fs.existsSync(p)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(p, 'utf-8')) as ModPreset[];
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return [];
+}
+
+function writePresetsFiles(
+  game: GameEntry,
+  presets: ModPreset[],
+  vaultDir?: string,
+  customEnv?: Partial<PathEnv>
+): void {
+  const { localPath, vaultPath } = getPresetsPaths(game, vaultDir, customEnv);
+  const payload = JSON.stringify(presets, null, 2);
+  if (localPath) {
+    fs.mkdirSync(path.dirname(localPath), { recursive: true });
+    fs.writeFileSync(localPath, payload, 'utf-8');
+  }
+  if (vaultPath) {
+    fs.mkdirSync(path.dirname(vaultPath), { recursive: true });
+    fs.writeFileSync(vaultPath, payload, 'utf-8');
+  }
+}
+
+export function saveModPreset(
+  game: GameEntry,
+  presetName: string,
+  vaultDir?: string,
+  customEnv?: Partial<PathEnv>
+): ModPreset[] {
+  const cleanName = presetName.trim();
+  if (!cleanName) throw new Error('Informe um nome para o preset de mods.');
+
+  const current = listMods(game, customEnv);
+  const existing = listModPresets(game, vaultDir, customEnv);
+  const id = cleanName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || `preset-${Date.now()}`;
+
+  const preset: ModPreset = {
+    id,
+    name: cleanName,
+    createdAt: new Date().toISOString(),
+    enabledFileNames: current.mods.filter((m) => m.enabled).map((m) => m.fileName),
+    order: current.mods.map((m) => m.fileName),
+  };
+
+  const next = [...existing.filter((p) => p.id !== id), preset];
+  writePresetsFiles(game, next, vaultDir, customEnv);
+  return next;
+}
+
+export function deleteModPreset(
+  game: GameEntry,
+  presetId: string,
+  vaultDir?: string,
+  customEnv?: Partial<PathEnv>
+): ModPreset[] {
+  const existing = listModPresets(game, vaultDir, customEnv);
+  const next = existing.filter((p) => p.id !== presetId);
+  writePresetsFiles(game, next, vaultDir, customEnv);
+  return next;
+}
+
+export function applyModPreset(
+  game: GameEntry,
+  presetId: string,
+  vaultDir?: string,
+  customEnv?: Partial<PathEnv>
+): ModEntry[] {
+  const presets = listModPresets(game, vaultDir, customEnv);
+  const preset = presets.find((p) => p.id === presetId);
+  if (!preset) {
+    throw new Error('Preset de mods não encontrado.');
+  }
+
+  const current = listMods(game, customEnv);
+  const modsDir = current.modsDir;
+  if (!modsDir) {
+    throw new Error('Pasta de mods não configurada.');
+  }
+
+  const enabledSet = new Set(preset.enabledFileNames.map((f) => f.toLowerCase()));
+  const orderMap = new Map(preset.order.map((f, idx) => [f.toLowerCase(), idx]));
+
+  // Toggle every mod according to preset
+  for (const mod of current.mods) {
+    const shouldEnable = enabledSet.has(mod.fileName.toLowerCase());
+    if (mod.enabled !== shouldEnable) {
+      toggleMod(game, mod.fileName, shouldEnable, customEnv);
+    }
+  }
+
+  // Apply saved load order
+  const refreshed = listMods(game, customEnv);
+  const reordered = [...refreshed.mods]
+    .sort((a, b) => {
+      const ia = orderMap.get(a.fileName.toLowerCase()) ?? 9999;
+      const ib = orderMap.get(b.fileName.toLowerCase()) ?? 9999;
+      if (ia !== ib) return ia - ib;
+      return a.name.localeCompare(b.name);
+    })
+    .map((m, i) => ({ ...m, order: i }));
+
+  if (refreshed.mode === 'hedgemod') {
+    syncHedgeModFiles(game, modsDir, reordered);
+  }
+  writeModsLockfile(game, reordered, customEnv);
+  return reordered;
+}
+
+// ============================================================
+// Auto-download missing mods from mods.lock.json (GameBanana / GitHub / Direct URL)
+// ============================================================
+
+async function resolveModDownloadUrl(sourceUrl: string): Promise<{ downloadUrl: string; fileName: string }> {
+  const trimmed = sourceUrl.trim();
+
+  // 1. GameBanana mod page URL: https://gamebanana.com/mods/<ID>
+  const gbMatch = trimmed.match(/gamebanana\.com\/mods\/(\d+)/i);
+  if (gbMatch?.[1]) {
+    const modId = gbMatch[1];
+    const res = await fetch(`https://gamebanana.com/apiv11/Mod/${modId}/ProfilePage`, {
+      headers: { 'User-Agent': 'MauSteam-Hub' },
+    });
+    if (!res.ok) {
+      throw new Error(`Erro na API do GameBanana (${res.status}) para mod #${modId}.`);
+    }
+    const data = (await res.json()) as {
+      _aFiles?: Array<{ _sFile: string; _sDownloadUrl: string }>;
+    };
+    const file = data._aFiles?.[0];
+    if (!file?._sDownloadUrl) {
+      throw new Error(`Nenhum arquivo de download encontrado no GameBanana para mod #${modId}.`);
+    }
+    return { downloadUrl: file._sDownloadUrl, fileName: file._sFile || `gamebanana-${modId}.zip` };
+  }
+
+  // 2. GitHub repo URL: https://github.com/owner/repo
+  const ghMatch = trimmed.match(/^https?:\/\/github\.com\/([^/]+\/[^/]+?)(?:\/releases.*|\/)?$/i);
+  if (ghMatch?.[1] && !trimmed.includes('/releases/download/')) {
+    const rel = await fetchLatestGitHubRelease(ghMatch[1]);
+    const asset = pickRecommendedWindowsAsset(rel.assets);
+    if (!asset) {
+      throw new Error(`Nenhum arquivo compatível na release de ${ghMatch[1]}.`);
+    }
+    return { downloadUrl: asset.downloadUrl, fileName: asset.name };
+  }
+
+  // 3. Direct URL (.zip, .rar, .7z, .dll, etc.)
+  const urlObj = new URL(trimmed);
+  const rawName = decodeURIComponent(path.basename(urlObj.pathname)) || `mod-${Date.now()}.zip`;
+  return { downloadUrl: trimmed, fileName: rawName };
+}
+
+export async function reinstallModsFromLockfile(
+  game: GameEntry,
+  vaultDir: string,
+  onProgress?: (event: InstallProgressEvent) => void,
+  customEnv?: Partial<PathEnv>
+): Promise<{ installed: string[]; skipped: string[]; failed: Array<{ name: string; error: string }> }> {
+  const modsDir = ensureModsDir(game, customEnv);
+  const vaultLockPath = path.join(vaultDir, 'games', game.id, LOCKFILE_NAME);
+  const localLockPath = getLockfilePath(modsDir);
+
+  const lockPath = fs.existsSync(vaultLockPath)
+    ? vaultLockPath
+    : fs.existsSync(localLockPath)
+      ? localLockPath
+      : null;
+
+  if (!lockPath) {
+    throw new Error('Nenhum mods.lock.json encontrado no Cofre ou na pasta de mods deste jogo.');
+  }
+
+  const lockfile = JSON.parse(fs.readFileSync(lockPath, 'utf-8')) as ModsLockfile;
+  const current = listMods(game, customEnv);
+  const existingLower = new Set(current.mods.map((m) => m.fileName.toLowerCase()));
+
+  const installed: string[] = [];
+  const skipped: string[] = [];
+  const failed: Array<{ name: string; error: string }> = [];
+
+  for (const item of lockfile.mods) {
+    if (existingLower.has(item.fileName.toLowerCase())) {
+      skipped.push(item.name);
+      continue;
+    }
+    if (!item.sourceUrl) {
+      failed.push({ name: item.name, error: 'Sem URL de origem salva no lockfile' });
+      continue;
+    }
+
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mausteam-moddl-'));
+    try {
+      const { downloadUrl, fileName } = await resolveModDownloadUrl(item.sourceUrl);
+      const tmpFile = path.join(tempDir, fileName);
+      await downloadFileStreaming(downloadUrl, tmpFile, `Mod: ${item.name}`, onProgress);
+      await installModFromSource(game, tmpFile, customEnv);
+      installed.push(item.name);
+    } catch (err) {
+      failed.push({ name: item.name, error: (err as Error).message });
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  }
+
+  return { installed, skipped, failed };
 }

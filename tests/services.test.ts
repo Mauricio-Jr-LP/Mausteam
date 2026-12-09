@@ -20,16 +20,21 @@ import {
   pushVaultToGitHub,
 } from '../electron/services/gitSync';
 import {
+  applyModPreset,
   deleteMod,
+  deleteModPreset,
   installModFromSource,
+  listModPresets,
   listMods,
   reorderMod,
+  saveModPreset,
   toggleMod,
   updateModMetadata,
 } from '../electron/services/mods';
 import { resolvePathTemplate, scanGameDirectory } from '../electron/services/paths';
 import {
   archiveGameBuild,
+  checkSaveSyncConflict,
   createSnapshot,
   exportMaupack,
   findPendingRemoteSnapshot,
@@ -577,5 +582,74 @@ describe('Mausteam core portability services', () => {
     restoreSnapshot(game, settings, snap.id, { createSafetyBackup: true, customEnv: { appData: root } });
     const syncedGameOnPc2: GameEntry = { ...game, lastSyncedSnapshotId: snap.id };
     expect(findPendingRemoteSnapshot(vaultDir, syncedGameOnPc2, 'mauricio-pc-2')).toBeNull();
+  });
+
+  it('deduplicates unchanged snapshots via SHA-256, detects two-way conflicts, and applies mod presets', () => {
+    const root = makeTempDir('mausteam-v03-');
+    const vaultDir = makeTempDir('mausteam-v03-vault-');
+    const saveFile = path.join(root, 'SaveData', 'slot1.sav');
+    const modsDir = path.join(root, 'Mods');
+    fs.mkdirSync(path.dirname(saveFile), { recursive: true });
+    fs.mkdirSync(path.join(modsDir, 'ModA'), { recursive: true });
+    fs.mkdirSync(path.join(modsDir, 'ModB'), { recursive: true });
+    fs.writeFileSync(saveFile, 'SAVE_V1');
+    fs.writeFileSync(path.join(modsDir, 'ModA', 'mod.ini'), '[Desc]\nTitle="Mod A"\n');
+    fs.writeFileSync(path.join(modsDir, 'ModB', 'mod.ini'), '[Desc]\nTitle="Mod B"\n');
+
+    const game: GameEntry = {
+      id: 'test-v03-game',
+      name: 'Test Game v0.3',
+      tags: ['Test'],
+      coverColor: '#000',
+      installDir: root,
+      executable: 'game.exe',
+      paths: [
+        { id: 'save', label: 'Save', kind: 'save', template: '{GAME_DIR}/SaveData/slot1.sav' },
+        { id: 'mods', label: 'Mods', kind: 'mod', template: '{GAME_DIR}/Mods' },
+      ],
+      playtimeSeconds: 0,
+      createdAt: new Date().toISOString(),
+    };
+
+    const settings: AppSettings = {
+      vaultDir,
+      defaultInstallDir: root,
+      autoBackupOnExit: true,
+      autoRestoreOnLaunch: true,
+      maxSnapshotsPerGame: 10,
+      includeModsInSnapshot: false,
+    };
+
+    // 1. Deduplication: two snapshots of identical content should skip creating a second one
+    const snap1 = createSnapshot(game, settings, 'auto-exit', { skipIfUnchanged: true });
+    expect(snap1.skippedDuplicate).toBe(false);
+    const snap2 = createSnapshot(game, settings, 'auto-exit', { skipIfUnchanged: true });
+    expect(snap2.skippedDuplicate).toBe(true);
+    expect(listSnapshots(vaultDir, game.id)).toHaveLength(1);
+
+    // 2. Two-way save conflict detection: simulate remote snapshot + local edits diverging from lastLocalSaveHash
+    fs.writeFileSync(saveFile, 'SAVE_EDITED_OFFLINE_ON_PC2');
+    const gameOnPc2: GameEntry = {
+      ...game,
+      lastLocalSaveHash: snap1.contentHash,
+    };
+    const conflict = checkSaveSyncConflict(vaultDir, gameOnPc2, { currentMachineName: 'other-pc' });
+    expect(conflict).not.toBeNull();
+    expect(conflict?.remoteSnapshot.id).toBe(snap1.id);
+
+    // 3. Mod Presets: disable ModB, save "Only A" preset, re-enable ModB, then apply "Only A" preset
+    toggleMod(game, 'ModB', false);
+    const presets = saveModPreset(game, 'Only A', vaultDir);
+    expect(presets).toHaveLength(1);
+    expect(listModPresets(game, vaultDir)).toHaveLength(1);
+
+    toggleMod(game, 'ModB', true);
+    expect(listMods(game).mods.every((m) => m.enabled)).toBe(true);
+
+    const applied = applyModPreset(game, presets[0].id, vaultDir);
+    expect(applied.find((m) => m.fileName === 'ModA')?.enabled).toBe(true);
+    expect(applied.find((m) => m.fileName === 'ModB')?.enabled).toBe(false);
+
+    expect(deleteModPreset(game, presets[0].id, vaultDir)).toHaveLength(0);
   });
 });

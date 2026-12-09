@@ -15,6 +15,9 @@ const api = {
   updateSettings: (patch: Partial<AppSettings>) => ipcRenderer.invoke('app:updateSettings', patch),
   getStorageInfo: () => ipcRenderer.invoke('app:getStorageInfo'),
   syncHubMetadata: () => ipcRenderer.invoke('app:syncHubMetadata'),
+  checkAppUpdate: () => ipcRenderer.invoke('app:checkUpdate'),
+  downloadAppUpdate: (downloadUrl: string, assetName: string) =>
+    ipcRenderer.invoke('app:downloadUpdate', downloadUrl, assetName),
   pickDirectory: (defaultPath?: string) => ipcRenderer.invoke('dialog:pickDirectory', defaultPath),
   pickFile: (filters?: Array<{ name: string; extensions: string[] }>, defaultPath?: string) =>
     ipcRenderer.invoke('dialog:pickFile', filters, defaultPath),
@@ -31,7 +34,11 @@ const api = {
   removeGameCover: (gameId: string) => ipcRenderer.invoke('games:removeCover', gameId),
   scanDirectory: (dirPath: string) => ipcRenderer.invoke('games:scanDirectory', dirPath),
   inspectPaths: (gameId: string) => ipcRenderer.invoke('games:inspectPaths', gameId),
-  launchGame: (gameId: string) => ipcRenderer.invoke('games:launch', gameId),
+  checkSaveConflict: (gameId: string) => ipcRenderer.invoke('games:checkSaveConflict', gameId),
+  resolveSaveConflict: (gameId: string, choice: 'local' | 'remote') =>
+    ipcRenderer.invoke('games:resolveSaveConflict', gameId, choice),
+  launchGame: (gameId: string, options?: { skipAutoRestore?: boolean }) =>
+    ipcRenderer.invoke('games:launch', gameId, options),
 
   // Vault & Snapshots
   createSnapshot: (gameId: string, reason: SnapshotReason, note?: string, includeMods?: boolean) =>
@@ -98,9 +105,24 @@ const api = {
     ipcRenderer.invoke('mods:reorder', gameId, fileName, direction),
   deleteMod: (gameId: string, fileName: string) =>
     ipcRenderer.invoke('mods:delete', gameId, fileName),
+  listModPresets: (gameId: string) => ipcRenderer.invoke('mods:listPresets', gameId),
+  saveModPreset: (gameId: string, presetName: string) =>
+    ipcRenderer.invoke('mods:savePreset', gameId, presetName),
+  applyModPreset: (gameId: string, presetId: string) =>
+    ipcRenderer.invoke('mods:applyPreset', gameId, presetId),
+  deleteModPreset: (gameId: string, presetId: string) =>
+    ipcRenderer.invoke('mods:deletePreset', gameId, presetId),
+  reinstallModsFromLockfile: (gameId: string) =>
+    ipcRenderer.invoke('mods:reinstallFromLockfile', gameId),
+
+  // Online covers & batch vault restore
+  searchOnlineCovers: (query: string) => ipcRenderer.invoke('covers:search', query),
+  setGameCoverFromUrl: (gameId: string, imageUrl: string) =>
+    ipcRenderer.invoke('covers:setFromUrl', gameId, imageUrl),
+  installBatchFromVault: (gameIds: string[]) => ipcRenderer.invoke('vault:installBatch', gameIds),
 
   // Catalog & GitHub
-  getCatalog: () => ipcRenderer.invoke('catalog:list'),
+  getCatalog: (forceRefresh = false) => ipcRenderer.invoke('catalog:list', forceRefresh),
   fetchGitHubRelease: (repo: string) => ipcRenderer.invoke('github:fetchLatestRelease', repo),
   installFromGitHub: (payload: {
     id: string;
