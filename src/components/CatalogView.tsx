@@ -240,6 +240,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                         description: item.description,
                         tags: item.tags,
                         coverColor: item.coverColor,
+                        managementMode: item.managementMode,
                         executable: item.defaultExecutable || '',
                         paths: item.paths,
                         github: item.githubRepo
@@ -249,7 +250,8 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                       })
                     }
                   >
-                    <FolderPlus size={14} /> Vincular Local
+                    <FolderPlus size={14} />{' '}
+                    {item.managementMode === 'sync-only' ? 'Configurar Backup & Mods' : 'Vincular Local'}
                   </button>
                 </div>
               </div>

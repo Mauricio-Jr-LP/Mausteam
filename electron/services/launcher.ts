@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import type { AppSettings, GameEntry, RunningGameEvent } from '../../shared/types';
 import { resolveExecutablePath } from './paths';
-import { createSnapshot } from './vault';
+import { createSnapshot, findPendingRemoteSnapshot, restoreSnapshot } from './vault';
 
 interface RunningInfo {
   startedAt: number;
@@ -31,9 +31,15 @@ export class GameLauncher {
     settings: AppSettings,
     callbacks: {
       onStatusChange: (event: RunningGameEvent) => void;
-      onSessionComplete: (gameId: string, elapsedSeconds: number, backupCreatedAt?: string) => void;
+      onAutoRestored?: (gameId: string, snapshotId: string) => void;
+      onSessionComplete: (
+        gameId: string,
+        elapsedSeconds: number,
+        backupCreatedAt?: string,
+        backupSnapshotId?: string
+      ) => void;
     }
-  ): { pid?: number } {
+  ): { pid?: number; autoRestoredFromMachine?: string; autoRestoredSnapshotId?: string } {
     if (this.running.has(game.id)) {
       throw new Error(`"${game.name}" já está em execução.`);
     }
@@ -43,16 +49,34 @@ export class GameLauncher {
       throw new Error(`Executável não encontrado: ${exePath}`);
     }
 
+    // Steam Cloud-like auto-restore before launch if a newer snapshot exists from another PC
+    let autoRestoredFromMachine: string | undefined;
+    let autoRestoredSnapshotId: string | undefined;
+    if (settings.autoRestoreOnLaunch && game.paths.length > 0) {
+      const pending = findPendingRemoteSnapshot(settings.vaultDir, game);
+      if (pending) {
+        restoreSnapshot(game, settings, pending.id, { createSafetyBackup: true });
+        autoRestoredFromMachine = pending.machineName;
+        autoRestoredSnapshotId = pending.id;
+        callbacks.onAutoRestored?.(game.id, pending.id);
+      }
+    }
+
     const args = splitArgs(game.launchArgs);
     const child = spawn(exePath, args, {
-      cwd: game.installDir,
+      cwd: game.installDir || undefined,
       detached: false,
       stdio: 'ignore',
     });
 
     const startedAt = Date.now();
     this.running.set(game.id, { startedAt, pid: child.pid });
-    callbacks.onStatusChange({ gameId: game.id, running: true });
+    callbacks.onStatusChange({
+      gameId: game.id,
+      running: true,
+      autoRestoredFromMachine,
+      autoRestoredSnapshotId,
+    });
 
     let settled = false;
     const finalize = (errMessage?: string) => {
@@ -82,7 +106,7 @@ export class GameLauncher {
         }
       }
 
-      callbacks.onSessionComplete(game.id, elapsedSeconds, backupCreatedAt);
+      callbacks.onSessionComplete(game.id, elapsedSeconds, backupCreatedAt, backupSnapshotId);
       callbacks.onStatusChange({
         gameId: game.id,
         running: false,
@@ -100,6 +124,6 @@ export class GameLauncher {
       finalize();
     });
 
-    return { pid: child.pid };
+    return { pid: child.pid, autoRestoredFromMachine, autoRestoredSnapshotId };
   }
 }

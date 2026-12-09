@@ -251,5 +251,37 @@
         "template": "{GAME_DIR}/Sonic Project Hero Rewired_Data/StreamingAssets"
       }
     ]
+  },
+  {
+    "id": "sonic-frontiers-steam",
+    "name": "Sonic Frontiers (Saves & Mods)",
+    "subtitle": "Modo Backup & Mods para versão Steam",
+    "description": "Perfil focado em reforçar backups de saves (%APPDATA%\\SEGA\\SonicFrontiers\\steam), saves redirecionados e mods (ModsDB.ini) sem precisar empacotar os arquivos da Steam.",
+    "tags": ["Sonic", "Steam", "Backup & Mods"],
+    "coverColor": "linear-gradient(135deg, #0f172a 0%, #0369a1 50%, #38bdf8 100%)",
+    "managementMode": "sync-only",
+    "defaultExecutable": "steam://rungameid/1237320",
+    "defaultFolderName": "SonicFrontiers",
+    "setupNotes": "No modo 'Apenas Saves, Configs & Mods', a pasta do jogo é opcional (aponte para a pasta da Steam se quiser gerenciar ModsDB.ini/mods por aqui). O comando 'steam://rungameid/1237320' abre o jogo pela Steam com auto-sync de saves antes!",
+    "paths": [
+      {
+        "id": "sf-save-steam",
+        "label": "Saves Steam (SEGA/SonicFrontiers/steam)",
+        "kind": "save",
+        "template": "{APPDATA}/SEGA/SonicFrontiers/steam"
+      },
+      {
+        "id": "sf-save-hmm",
+        "label": "Saves redirecionados (savedata)",
+        "kind": "save",
+        "template": "{GAME_DIR}/savedata"
+      },
+      {
+        "id": "sf-mods",
+        "label": "Pasta de Mods (HedgeMod)",
+        "kind": "mod",
+        "template": "{GAME_DIR}/Mods"
+      }
+    ]
   }
 ]

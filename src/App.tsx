@@ -18,6 +18,7 @@ import type {
   CatalogManifest,
   GameEntry,
   InstallProgressEvent,
+  SnapshotMeta,
 } from '../shared/types';
 import { CatalogView } from './components/CatalogView';
 import { GameDetail } from './components/GameDetail';
@@ -40,6 +41,7 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [catalog, setCatalog] = useState<CatalogManifest[]>([]);
   const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
+  const [pendingSyncByGameId, setPendingSyncByGameId] = useState<Record<string, SnapshotMeta>>({});
   const [selectedGameId, setSelectedGameId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [modalInitial, setModalInitial] = useState<Partial<GameEntry> | null>(null);
@@ -62,6 +64,7 @@ export default function App() {
     setSettings(state.settings);
     setGames(state.games);
     setRunningIds(new Set(state.runningGameIds));
+    setPendingSyncByGameId(state.pendingSyncByGameId || {});
     setCatalog(cat);
   }, []);
 
@@ -136,8 +139,22 @@ export default function App() {
   const handleQuickLaunch = async (e: React.MouseEvent, game: GameEntry) => {
     e.stopPropagation();
     try {
-      await window.mausteam.launchGame(game.id);
-      notify('info', `Iniciando ${game.name}...`);
+      if (!game.executable?.trim()) {
+        const snap = await window.mausteam.createSnapshot(game.id, 'manual', 'Backup rápido pela Biblioteca');
+        await refreshState();
+        notify('success', `Backup de "${game.name}" salvo no Cofre (${snap.filesCount} arquivo(s))!`);
+        return;
+      }
+      const res = await window.mausteam.launchGame(game.id);
+      if (res.autoRestoredFromMachine) {
+        await refreshState();
+        notify(
+          'success',
+          `Save mais recente de ${res.autoRestoredFromMachine} sincronizado automaticamente! Iniciando ${game.name}...`
+        );
+      } else {
+        notify('info', `Iniciando ${game.name}...`);
+      }
     } catch (err) {
       notify('error', (err as Error).message);
     }
@@ -226,6 +243,7 @@ export default function App() {
           <GameDetail
             game={selectedGame}
             isRunning={runningIds.has(selectedGame.id)}
+            pendingRemoteSnapshot={pendingSyncByGameId[selectedGame.id]}
             onBack={() => setSelectedGameId(null)}
             onEdit={() => setModalInitial(selectedGame)}
             onDelete={() => handleDeleteGame(selectedGame.id)}
@@ -279,6 +297,9 @@ export default function App() {
               <div className="games-grid">
                 {filteredGames.map((game) => {
                   const isRunning = runningIds.has(game.id);
+                  const pendingRemote = pendingSyncByGameId[game.id];
+                  const isSyncOnly = game.managementMode === 'sync-only';
+                  const hasExe = Boolean(game.executable?.trim());
                   return (
                     <div
                       key={game.id}
@@ -286,9 +307,12 @@ export default function App() {
                       onClick={() => setSelectedGameId(game.id)}
                     >
                       <div className="game-card-cover" style={getCoverStyle(game.coverColor, game.coverUrl)}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           <div className="tags-row">
-                            {game.tags.slice(0, 2).map((t) => (
+                            {isSyncOnly && (
+                              <span className="tag tag-accent">Backup & Mods</span>
+                            )}
+                            {game.tags.slice(0, isSyncOnly ? 1 : 2).map((t) => (
                               <span
                                 key={t}
                                 className="tag"
@@ -298,14 +322,20 @@ export default function App() {
                               </span>
                             ))}
                           </div>
-                          {isRunning && <span className="tag tag-success">Rodando</span>}
+                          {isRunning ? (
+                            <span className="tag tag-success">Rodando</span>
+                          ) : pendingRemote ? (
+                            <span className="tag tag-success" title={`Save mais recente de ${pendingRemote.machineName}`}>
+                              Novo save ({pendingRemote.machineName})
+                            </span>
+                          ) : null}
                         </div>
                         <div className="game-card-title">{game.name}</div>
                       </div>
 
                       <div className="game-card-body">
                         <div className="game-card-meta">
-                          <span>Jogado: {formatPlaytime(game.playtimeSeconds)}</span>
+                          <span>{isSyncOnly ? 'Modo Backup & Mods' : `Jogado: ${formatPlaytime(game.playtimeSeconds)}`}</span>
                           <span>{game.paths.length} caminho(s)</span>
                         </div>
                         <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
@@ -318,8 +348,16 @@ export default function App() {
                             disabled={isRunning}
                             onClick={(e) => handleQuickLaunch(e, game)}
                           >
-                            <Play size={13} fill="currentColor" />
-                            {isRunning ? 'Em execução' : 'Jogar'}
+                            {hasExe ? (
+                              <>
+                                <Play size={13} fill="currentColor" />
+                                {isRunning ? 'Em execução' : 'Jogar'}
+                              </>
+                            ) : (
+                              <>
+                                <Cloud size={13} /> Backup Agora
+                              </>
+                            )}
                           </button>
                           <button className="btn btn-sm" onClick={() => setSelectedGameId(game.id)}>
                             Gerenciar

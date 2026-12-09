@@ -8,6 +8,7 @@ export function getDefaultSettings(): AppSettings {
     vaultDir: path.join(os.homedir(), 'Documents', 'MausteamVault'),
     defaultInstallDir: process.platform === 'win32' ? 'C:\\Jogos' : path.join(os.homedir(), 'Jogos'),
     autoBackupOnExit: true,
+    autoRestoreOnLaunch: true,
     maxSnapshotsPerGame: 10,
     includeModsInSnapshot: false,
   };

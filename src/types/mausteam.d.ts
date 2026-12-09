@@ -21,7 +21,12 @@ import type {
 } from '../../shared/types';
 
 export interface MausteamBridge {
-  getState(): Promise<{ settings: AppSettings; games: GameEntry[]; runningGameIds: string[] }>;
+  getState(): Promise<{
+    settings: AppSettings;
+    games: GameEntry[];
+    runningGameIds: string[];
+    pendingSyncByGameId: Record<string, SnapshotMeta>;
+  }>;
   updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
   getStorageInfo(): Promise<StorageInfo>;
   syncHubMetadata(): Promise<{ changedGamesCount: number; hadVaultMeta: boolean }>;
@@ -43,7 +48,12 @@ export interface MausteamBridge {
   removeGameCover(gameId: string): Promise<void>;
   scanDirectory(dirPath: string): Promise<{ executables: string[]; suggestedPaths: PathMapping[] }>;
   inspectPaths(gameId: string): Promise<ResolvedPathStatus[]>;
-  launchGame(gameId: string): Promise<{ pid?: number }>;
+  launchGame(gameId: string): Promise<{
+    pid?: number;
+    autoRestoredFromMachine?: string;
+    autoRestoredSnapshotId?: string;
+    launchedExternalUri?: boolean;
+  }>;
 
   createSnapshot(
     gameId: string,

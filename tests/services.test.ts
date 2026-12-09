@@ -32,6 +32,7 @@ import {
   archiveGameBuild,
   createSnapshot,
   exportMaupack,
+  findPendingRemoteSnapshot,
   importMaupack,
   installGameBuildFromVault,
   listSnapshots,
@@ -120,6 +121,7 @@ describe('Mausteam core portability services', () => {
       vaultDir: sharedVaultDir,
       defaultInstallDir: pc1Root,
       autoBackupOnExit: true,
+      autoRestoreOnLaunch: true,
       maxSnapshotsPerGame: 5,
       includeModsInSnapshot: false,
     };
@@ -228,6 +230,7 @@ describe('Mausteam core portability services', () => {
       vaultDir,
       defaultInstallDir: pc2Root,
       autoBackupOnExit: true,
+      autoRestoreOnLaunch: true,
       maxSnapshotsPerGame: 5,
       includeModsInSnapshot: false,
     };
@@ -283,6 +286,7 @@ describe('Mausteam core portability services', () => {
       vaultDir: vault1,
       defaultInstallDir: pc2Root,
       autoBackupOnExit: true,
+      autoRestoreOnLaunch: true,
       maxSnapshotsPerGame: 5,
       includeModsInSnapshot: false,
     };
@@ -389,6 +393,7 @@ describe('Mausteam core portability services', () => {
       vaultDir,
       defaultInstallDir: 'C:\\Jogos',
       autoBackupOnExit: false,
+      autoRestoreOnLaunch: true,
       maxSnapshotsPerGame: 20,
       includeModsInSnapshot: true,
     };
@@ -409,6 +414,7 @@ describe('Mausteam core portability services', () => {
       vaultDir,
       defaultInstallDir: 'D:\\Games',
       autoBackupOnExit: true,
+      autoRestoreOnLaunch: false,
       maxSnapshotsPerGame: 10,
       includeModsInSnapshot: false,
     };
@@ -527,5 +533,49 @@ describe('Mausteam core portability services', () => {
     const afterDelete = deleteMod(game, firstFile);
     expect(afterDelete).toHaveLength(1);
     expect(fs.existsSync(path.join(gameDir, 'mods', firstFile))).toBe(false);
+  });
+
+  it('detects pending snapshots from another PC, ignores pre-restore snapshots, and clears after sync', () => {
+    const root = makeTempDir('mausteam-autosync-');
+    const vaultDir = makeTempDir('mausteam-autosync-vault-');
+    const saveDir = path.join(root, 'UnleashedRecomp', 'save');
+    fs.mkdirSync(saveDir, { recursive: true });
+    fs.writeFileSync(path.join(saveDir, 'SYS-DATA'), 'STAGE_1_CLEARED');
+
+    const game: GameEntry = {
+      id: 'sonic-unleashed-recomp',
+      name: 'Sonic Unleashed Recompiled',
+      tags: ['Sonic'],
+      coverColor: '#000',
+      installDir: root,
+      executable: 'UnleashedRecomp.exe',
+      paths: [{ id: 'ur-save', label: 'Saves', kind: 'save', template: '{APPDATA}/UnleashedRecomp/save' }],
+      playtimeSeconds: 0,
+      createdAt: new Date().toISOString(),
+    };
+
+    const settings: AppSettings = {
+      vaultDir,
+      defaultInstallDir: root,
+      autoBackupOnExit: true,
+      autoRestoreOnLaunch: true,
+      maxSnapshotsPerGame: 10,
+      includeModsInSnapshot: false,
+    };
+
+    const snap = createSnapshot(game, settings, 'auto-exit', { customEnv: { appData: root } });
+
+    // On the SAME PC -> no pending remote snapshot
+    expect(findPendingRemoteSnapshot(vaultDir, game, snap.machineName)).toBeNull();
+
+    // On a DIFFERENT PC ("mauricio-pc-2") -> detects the snapshot!
+    const pendingOnPc2 = findPendingRemoteSnapshot(vaultDir, game, 'mauricio-pc-2');
+    expect(pendingOnPc2?.id).toBe(snap.id);
+
+    // Even if PC 2 runs restoreSnapshot (which creates a newer `pre-restore` snapshot),
+    // `findPendingRemoteSnapshot` must ignore `pre-restore` and clear once lastSyncedSnapshotId is set!
+    restoreSnapshot(game, settings, snap.id, { createSafetyBackup: true, customEnv: { appData: root } });
+    const syncedGameOnPc2: GameEntry = { ...game, lastSyncedSnapshotId: snap.id };
+    expect(findPendingRemoteSnapshot(vaultDir, syncedGameOnPc2, 'mauricio-pc-2')).toBeNull();
   });
 });

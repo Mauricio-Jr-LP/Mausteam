@@ -102,9 +102,11 @@ function detectModManagerMode(game: GameEntry, modsDir: string): ModManagerMode 
   const idLower = (game.id || '').toLowerCase();
   if (
     exeLower.includes('unleashedrecomp') ||
+    exeLower.includes('sonicfrontiers') ||
     idLower.includes('unleashed') ||
+    idLower.includes('frontiers') ||
     fs.existsSync(path.join(modsDir, MODS_DB_NAME)) ||
-    fs.existsSync(path.join(game.installDir, CPKREDIR_NAME))
+    (game.installDir && fs.existsSync(path.join(game.installDir, CPKREDIR_NAME)))
   ) {
     return 'hedgemod';
   }

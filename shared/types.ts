@@ -16,6 +16,8 @@ export interface GitHubSource {
   lastCheckedAt?: string;
 }
 
+export type GameManagementMode = 'full' | 'sync-only';
+
 export interface GameEntry {
   id: string;
   name: string;
@@ -24,6 +26,8 @@ export interface GameEntry {
   tags: string[];
   coverColor: string;
   coverUrl?: string;
+  /** 'full' = launcher + backup; 'sync-only' = only saves, configs & mods (e.g. Steam games) */
+  managementMode?: GameManagementMode;
   installDir: string;
   executable: string;
   launchArgs?: string;
@@ -34,6 +38,7 @@ export interface GameEntry {
   playtimeSeconds: number;
   lastPlayedAt?: string;
   lastBackupAt?: string;
+  lastSyncedSnapshotId?: string;
   createdAt: string;
   notes?: string;
 }
@@ -45,6 +50,7 @@ export interface CatalogManifest {
   description: string;
   tags: string[];
   coverColor: string;
+  managementMode?: GameManagementMode;
   githubRepo?: string;
   assetPattern?: string;
   defaultExecutable?: string;
@@ -138,6 +144,7 @@ export interface InstalledGamesBundlePreview {
 
 export interface PortableHubPreferences {
   autoBackupOnExit: boolean;
+  autoRestoreOnLaunch: boolean;
   maxSnapshotsPerGame: number;
   includeModsInSnapshot: boolean;
 }
@@ -170,6 +177,7 @@ export interface AppSettings {
   vaultDir: string;
   defaultInstallDir: string;
   autoBackupOnExit: boolean;
+  autoRestoreOnLaunch: boolean;
   maxSnapshotsPerGame: number;
   includeModsInSnapshot: boolean;
   gitSync?: GitSyncConfig;
@@ -217,6 +225,8 @@ export interface InstallProgressEvent {
 export interface RunningGameEvent {
   gameId: string;
   running: boolean;
+  autoRestoredFromMachine?: string;
+  autoRestoredSnapshotId?: string;
   backupTriggered?: boolean;
   backupSnapshotId?: string;
   error?: string;

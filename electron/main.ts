@@ -50,6 +50,7 @@ import {
   deleteGameBuild,
   deleteSnapshot,
   exportMaupack,
+  findPendingRemoteSnapshot,
   getGameBuildMeta,
   getHubMetaFilePath,
   importMaupack,
@@ -190,11 +191,23 @@ function createWindow(): void {
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle('app:getState', () => ({
-    settings: store.getSettings(),
-    games: store.getGames(),
-    runningGameIds: launcher.getRunningIds(),
-  }));
+  ipcMain.handle('app:getState', () => {
+    const settings = store.getSettings();
+    const games = store.getGames();
+    const pendingSyncByGameId: Record<string, ReturnType<typeof findPendingRemoteSnapshot>> = {};
+    for (const g of games) {
+      const pending = findPendingRemoteSnapshot(settings.vaultDir, g);
+      if (pending) {
+        pendingSyncByGameId[g.id] = pending;
+      }
+    }
+    return {
+      settings,
+      games,
+      runningGameIds: launcher.getRunningIds(),
+      pendingSyncByGameId,
+    };
+  });
 
   ipcMain.handle('app:updateSettings', (_ev, patch: Partial<AppSettings>) => {
     const prevVaultDir = store.getSettings().vaultDir;
@@ -369,16 +382,38 @@ function registerIpcHandlers(): void {
     return inspectGamePaths(game);
   });
 
-  ipcMain.handle('games:launch', (_ev, gameId: string) => {
+  ipcMain.handle('games:launch', async (_ev, gameId: string) => {
     const game = store.getGame(gameId);
     if (!game) throw new Error('Jogo não encontrado.');
     const settings = store.getSettings();
+
+    // Support Steam/Epic URI launching (e.g. steam://rungameid/1237320) with auto-restore before launch
+    if (/^(steam|com\.epicgames\.launcher):\/\//i.test(game.executable.trim())) {
+      let autoRestoredFromMachine: string | undefined;
+      let autoRestoredSnapshotId: string | undefined;
+      if (settings.autoRestoreOnLaunch && game.paths.length > 0) {
+        const pending = findPendingRemoteSnapshot(settings.vaultDir, game);
+        if (pending) {
+          restoreSnapshot(game, settings, pending.id, { createSafetyBackup: true });
+          autoRestoredFromMachine = pending.machineName;
+          autoRestoredSnapshotId = pending.id;
+          store.upsertGame({ ...game, lastSyncedSnapshotId: pending.id });
+        }
+      }
+      await shell.openExternal(game.executable.trim());
+      return { autoRestoredFromMachine, autoRestoredSnapshotId, launchedExternalUri: true };
+    }
 
     return launcher.launch(game, settings, {
       onStatusChange: (event: RunningGameEvent) => {
         sendToRenderer('games:runningChanged', event);
       },
-      onSessionComplete: (finishedGameId, elapsedSeconds, backupCreatedAt) => {
+      onAutoRestored: (restoredGameId, snapshotId) => {
+        const current = store.getGame(restoredGameId);
+        if (!current) return;
+        store.upsertGame({ ...current, lastSyncedSnapshotId: snapshotId });
+      },
+      onSessionComplete: (finishedGameId, elapsedSeconds, backupCreatedAt, backupSnapshotId) => {
         const current = store.getGame(finishedGameId);
         if (!current) return;
         const updated = store.upsertGame({
@@ -386,6 +421,7 @@ function registerIpcHandlers(): void {
           playtimeSeconds: (current.playtimeSeconds || 0) + elapsedSeconds,
           lastPlayedAt: new Date().toISOString(),
           lastBackupAt: backupCreatedAt || current.lastBackupAt,
+          lastSyncedSnapshotId: backupSnapshotId || current.lastSyncedSnapshotId,
         });
         try {
           writePortableGameProfile(store.getSettings().vaultDir, updated);
@@ -404,7 +440,8 @@ function registerIpcHandlers(): void {
       const game = store.getGame(gameId);
       if (!game) throw new Error('Jogo não encontrado.');
       const snap = createSnapshot(game, store.getSettings(), reason, { note, includeMods });
-      store.upsertGame({ ...game, lastBackupAt: snap.createdAt });
+      store.upsertGame({ ...game, lastBackupAt: snap.createdAt, lastSyncedSnapshotId: snap.id });
+      persistPortableHubMeta();
       return snap;
     }
   );
@@ -416,7 +453,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle('vault:restoreSnapshot', (_ev, gameId: string, snapshotId: string) => {
     const game = store.getGame(gameId);
     if (!game) throw new Error('Jogo não encontrado.');
-    return restoreSnapshot(game, store.getSettings(), snapshotId);
+    const res = restoreSnapshot(game, store.getSettings(), snapshotId);
+    store.upsertGame({ ...game, lastSyncedSnapshotId: snapshotId });
+    return res;
   });
 
   ipcMain.handle('vault:deleteSnapshot', (_ev, gameId: string, snapshotId: string) => {
@@ -452,7 +491,7 @@ function registerIpcHandlers(): void {
       if (game.paths.length === 0) continue;
       try {
         const snap = createSnapshot(game, settings, 'manual', { note: 'Sincronização geral do cofre' });
-        store.upsertGame({ ...game, lastBackupAt: snap.createdAt });
+        store.upsertGame({ ...game, lastBackupAt: snap.createdAt, lastSyncedSnapshotId: snap.id });
         backedUp += 1;
       } catch (err) {
         errors.push(`${game.name}: ${(err as Error).message}`);
@@ -484,7 +523,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('vault:getGameBuildInfo', (_ev, gameId: string) => {
     const game = store.getGame(gameId);
     const buildMeta = getGameBuildMeta(store.getSettings().vaultDir, gameId);
-    const stats = game ? measurePath(game.installDir) : { filesCount: 0, totalBytes: 0 };
+    const stats = game && game.installDir ? measurePath(game.installDir) : { filesCount: 0, totalBytes: 0 };
     return {
       installSizeBytes: stats.totalBytes,
       installFilesCount: stats.filesCount,

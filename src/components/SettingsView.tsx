@@ -19,6 +19,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [vaultDir, setVaultDir] = useState(settings.vaultDir);
   const [defaultInstallDir, setDefaultInstallDir] = useState(settings.defaultInstallDir);
   const [autoBackupOnExit, setAutoBackupOnExit] = useState(settings.autoBackupOnExit);
+  const [autoRestoreOnLaunch, setAutoRestoreOnLaunch] = useState(settings.autoRestoreOnLaunch);
   const [maxSnapshotsPerGame, setMaxSnapshotsPerGame] = useState(settings.maxSnapshotsPerGame);
   const [includeModsInSnapshot, setIncludeModsInSnapshot] = useState(settings.includeModsInSnapshot);
   const [saving, setSaving] = useState(false);
@@ -38,6 +39,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setVaultDir(settings.vaultDir);
     setDefaultInstallDir(settings.defaultInstallDir);
     setAutoBackupOnExit(settings.autoBackupOnExit);
+    setAutoRestoreOnLaunch(settings.autoRestoreOnLaunch);
     setMaxSnapshotsPerGame(settings.maxSnapshotsPerGame);
     setIncludeModsInSnapshot(settings.includeModsInSnapshot);
     loadStorageInfo();
@@ -61,6 +63,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         vaultDir: vaultDir.trim(),
         defaultInstallDir: defaultInstallDir.trim(),
         autoBackupOnExit,
+        autoRestoreOnLaunch,
         maxSnapshotsPerGame: Math.max(1, Math.min(50, Number(maxSnapshotsPerGame) || 10)),
         includeModsInSnapshot,
       });
@@ -146,6 +149,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <div className="list-stack" style={{ marginTop: 4 }}>
+            <label className="list-row" style={{ cursor: 'pointer' }}>
+              <div>
+                <div className="list-row-title">Sincronizar automaticamente save mais novo de outro PC ao abrir o jogo (Steam Cloud)</div>
+                <div className="list-row-sub">
+                  Antes de iniciar o jogo, se houver um snapshot mais recente vindo de outro PC no Cofre, o MauSteam cria um backup de segurança local e restaura o progresso mais novo automaticamente.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={autoRestoreOnLaunch}
+                onChange={(e) => setAutoRestoreOnLaunch(e.target.checked)}
+              />
+            </label>
+
             <label className="list-row" style={{ cursor: 'pointer' }}>
               <div>
                 <div className="list-row-title">Backup automático ao fechar o jogo</div>

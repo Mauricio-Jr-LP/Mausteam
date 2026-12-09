@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { FolderOpen, Image, Plus, Search, Trash2, X } from 'lucide-react';
-import type { GameEntry, PathKind, PathMapping } from '../../shared/types';
+import type { GameEntry, GameManagementMode, PathKind, PathMapping } from '../../shared/types';
 import { COVER_PRESETS, getCoverStyle, slugify } from '../utils/format';
 
 interface GameModalProps {
@@ -18,6 +18,9 @@ export const GameModal: React.FC<GameModalProps> = ({
   onClose,
   onSave,
 }) => {
+  const [managementMode, setManagementMode] = useState<GameManagementMode>(
+    initial?.managementMode || 'full'
+  );
   const [name, setName] = useState(initial?.name || '');
   const [subtitle, setSubtitle] = useState(initial?.subtitle || '');
   const [installDir, setInstallDir] = useState(initial?.installDir || '');
@@ -142,12 +145,17 @@ export const GameModal: React.FC<GameModalProps> = ({
       setError('Informe o nome do jogo.');
       return;
     }
-    if (!installDir.trim()) {
-      setError('Selecione a pasta onde o jogo está instalado.');
-      return;
-    }
-    if (!executable.trim()) {
-      setError('Informe o arquivo executável (.exe) do jogo.');
+    if (managementMode === 'full') {
+      if (!installDir.trim()) {
+        setError('Selecione a pasta onde o jogo está instalado (ou mude para "Apenas Saves, Configs & Mods").');
+        return;
+      }
+      if (!executable.trim()) {
+        setError('Informe o arquivo executável (.exe) do jogo.');
+        return;
+      }
+    } else if (paths.filter((p) => p.template.trim().length > 0).length === 0) {
+      setError('No modo "Apenas Saves, Configs & Mods", adicione pelo menos um caminho de Save, Config ou Mods.');
       return;
     }
 
@@ -165,6 +173,7 @@ export const GameModal: React.FC<GameModalProps> = ({
           .filter(Boolean),
         coverColor,
         coverUrl: coverUrl.trim() || undefined,
+        managementMode,
         installDir: installDir.trim(),
         executable: executable.trim(),
         launchArgs: launchArgs.trim() || undefined,
@@ -205,13 +214,53 @@ export const GameModal: React.FC<GameModalProps> = ({
 
         <form className="form-grid" onSubmit={handleSubmit}>
           <div>
-            <label className="field-label">Pasta do Jogo (ex.: C:\Jogos\Sonic Dream Team)</label>
+            <label className="field-label">Tipo de Gerenciamento</label>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <button
+                type="button"
+                className={`btn ${managementMode === 'full' ? 'btn-primary' : ''}`}
+                onClick={() => setManagementMode('full')}
+                style={{ justifyContent: 'flex-start', padding: '10px 12px', textAlign: 'left' }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700 }}>Jogo Completo (Launcher + Backup)</div>
+                  <div style={{ fontSize: 11.5, opacity: 0.85 }}>
+                    Para ports/fan games locais com .exe
+                  </div>
+                </div>
+              </button>
+              <button
+                type="button"
+                className={`btn ${managementMode === 'sync-only' ? 'btn-primary' : ''}`}
+                onClick={() => setManagementMode('sync-only')}
+                style={{ justifyContent: 'flex-start', padding: '10px 12px', textAlign: 'left' }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700 }}>Apenas Saves, Configs & Mods</div>
+                  <div style={{ fontSize: 11.5, opacity: 0.85 }}>
+                    Ideal para jogos da Steam/Epic (ex.: Sonic Frontiers)
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="field-label">
+              {managementMode === 'sync-only'
+                ? 'Pasta do Jogo (opcional — útil se os mods ou saves ficarem dentro da pasta da Steam)'
+                : 'Pasta do Jogo (ex.: C:\\Jogos\\Sonic Dream Team\\Project Dream PC)'}
+            </label>
             <div className="input-with-btn">
               <input
                 className="input"
                 value={installDir}
                 onChange={(e) => setInstallDir(e.target.value)}
-                placeholder="C:\Jogos\Sonic Dream Team"
+                placeholder={
+                  managementMode === 'sync-only'
+                    ? 'Opcional — ex.: C:\\Program Files (x86)\\Steam\\steamapps\\common\\SonicFrontiers'
+                    : 'C:\\Jogos\\Sonic Dream Team\\Project Dream PC'
+                }
               />
               <button className="btn" type="button" onClick={handlePickInstallDir}>
                 <FolderOpen size={15} /> Escolher & Escanear
@@ -242,13 +291,21 @@ export const GameModal: React.FC<GameModalProps> = ({
 
           <div className="form-row-2">
             <div>
-              <label className="field-label">Executável (.exe)</label>
+              <label className="field-label">
+                {managementMode === 'sync-only'
+                  ? 'Executável ou URI Steam (opcional — ex.: steam://rungameid/1237320)'
+                  : 'Executável (.exe)'}
+              </label>
               <div className="input-with-btn">
                 <input
                   className="input"
                   value={executable}
                   onChange={(e) => setExecutable(e.target.value)}
-                  placeholder="SonicDreamTeam.exe"
+                  placeholder={
+                    managementMode === 'sync-only'
+                      ? 'Opcional (ou steam://rungameid/1237320)'
+                      : 'ProjectDream.exe'
+                  }
                 />
                 <button className="btn" type="button" onClick={handlePickExe}>
                   <Search size={15} />

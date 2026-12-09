@@ -39,6 +39,7 @@ import { formatBytes, formatDateTime, formatPlaytime, getCoverStyle } from '../u
 interface GameDetailProps {
   game: GameEntry;
   isRunning: boolean;
+  pendingRemoteSnapshot?: SnapshotMeta;
   onBack: () => void;
   onEdit: () => void;
   onDelete: () => Promise<void>;
@@ -51,6 +52,7 @@ type DetailTab = 'saves' | 'mods' | 'updates' | 'info';
 export const GameDetail: React.FC<GameDetailProps> = ({
   game,
   isRunning,
+  pendingRemoteSnapshot,
   onBack,
   onEdit,
   onDelete,
@@ -115,8 +117,16 @@ export const GameDetail: React.FC<GameDetailProps> = ({
 
   const handleLaunch = async () => {
     try {
-      await window.mausteam.launchGame(game.id);
-      onNotify('info', `Iniciando ${game.name}...`);
+      const res = await window.mausteam.launchGame(game.id);
+      if (res.autoRestoredFromMachine) {
+        await Promise.all([loadDetails(), onRefreshState()]);
+        onNotify(
+          'success',
+          `Save mais recente de ${res.autoRestoredFromMachine} sincronizado automaticamente! Iniciando ${game.name}...`
+        );
+      } else {
+        onNotify('info', `Iniciando ${game.name}...`);
+      }
     } catch (err) {
       onNotify('error', (err as Error).message);
     }
@@ -142,7 +152,7 @@ export const GameDetail: React.FC<GameDetailProps> = ({
     setBusy(true);
     try {
       const res = await window.mausteam.restoreSnapshot(game.id, snapshotId);
-      await loadDetails();
+      await Promise.all([loadDetails(), onRefreshState()]);
       onNotify(
         'success',
         `Snapshot restaurado (${res.restoredEntries} destino(s) atualizados). Um backup de segurança foi salvo antes.`
@@ -384,6 +394,10 @@ export const GameDetail: React.FC<GameDetailProps> = ({
     import: 'Importado',
   };
 
+  const isSyncOnly = game.managementMode === 'sync-only';
+  const hasExecutable = Boolean(game.executable && game.executable.trim());
+  const isExternalUri = /^(steam|com\.epicgames\.launcher):\/\//i.test(game.executable || '');
+
   return (
     <div>
       <div style={{ marginBottom: 14, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -394,9 +408,11 @@ export const GameDetail: React.FC<GameDetailProps> = ({
           <button className="btn btn-sm" onClick={handleChangeCoverPhoto}>
             <Image size={14} /> Alterar Foto
           </button>
-          <button className="btn btn-sm" onClick={() => window.mausteam.openPath(game.installDir)}>
-            <FolderOpen size={14} /> Abrir Pasta do Jogo
-          </button>
+          {game.installDir && (
+            <button className="btn btn-sm" onClick={() => window.mausteam.openPath(game.installDir)}>
+              <FolderOpen size={14} /> Abrir Pasta do Jogo
+            </button>
+          )}
           <button className="btn btn-sm" onClick={onEdit}>
             <Edit3 size={14} /> Editar
           </button>
@@ -418,6 +434,7 @@ export const GameDetail: React.FC<GameDetailProps> = ({
         <div className="hero-content">
           <div>
             <div className="tags-row" style={{ marginBottom: 10 }}>
+              {isSyncOnly && <span className="tag tag-accent">Saves, Configs & Mods</span>}
               {game.tags.map((t) => (
                 <span key={t} className="tag" style={{ background: 'rgba(15, 23, 42, 0.55)', color: '#f8fafc' }}>
                   {t}
@@ -431,29 +448,73 @@ export const GameDetail: React.FC<GameDetailProps> = ({
             {game.subtitle && <p className="hero-sub">{game.subtitle}</p>}
 
             <div className="hero-stats">
-              <span className="hero-stat">
-                <Clock size={14} /> Tempo jogado: <strong>{formatPlaytime(game.playtimeSeconds)}</strong>
-              </span>
+              {!isSyncOnly && (
+                <span className="hero-stat">
+                  <Clock size={14} /> Tempo jogado: <strong>{formatPlaytime(game.playtimeSeconds)}</strong>
+                </span>
+              )}
               <span className="hero-stat">
                 <CloudUpload size={14} /> Último backup: <strong>{formatDateTime(game.lastBackupAt)}</strong>
               </span>
-              <span className="hero-stat">
-                <HardDrive size={14} /> <span className="mono">{game.installDir}</span>
-              </span>
+              {game.installDir && (
+                <span className="hero-stat">
+                  <HardDrive size={14} /> <span className="mono">{game.installDir}</span>
+                </span>
+              )}
             </div>
           </div>
 
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-            <button className="btn btn-play" disabled={isRunning} onClick={handleLaunch}>
-              <Play size={18} fill="currentColor" />
-              {isRunning ? 'Em execução...' : 'Jogar'}
-            </button>
-            <button className="btn" disabled={busy} onClick={handleBackupNow}>
+            {hasExecutable && (
+              <button className="btn btn-play" disabled={isRunning} onClick={handleLaunch}>
+                <Play size={18} fill="currentColor" />
+                {isRunning ? 'Em execução...' : isExternalUri ? 'Abrir pela Steam' : 'Jogar'}
+              </button>
+            )}
+            <button
+              className={hasExecutable ? 'btn' : 'btn btn-play'}
+              disabled={busy}
+              onClick={handleBackupNow}
+            >
               <CloudUpload size={16} /> Backup Agora
             </button>
           </div>
         </div>
       </div>
+
+      {/* Pending newer snapshot from another PC */}
+      {pendingRemoteSnapshot && (
+        <div
+          className="panel"
+          style={{
+            marginBottom: 18,
+            padding: '13px 18px',
+            borderColor: 'rgba(16, 185, 129, 0.55)',
+            background: 'rgba(16, 185, 129, 0.1)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 14,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ fontSize: 13 }}>
+            <strong style={{ color: '#6ee7b7' }}>
+              Novo save disponível de {pendingRemoteSnapshot.machineName}!
+            </strong>{' '}
+            Salvo em {formatDateTime(pendingRemoteSnapshot.createdAt)} ({pendingRemoteSnapshot.filesCount}{' '}
+            arquivo(s)).{' '}
+            {hasExecutable && 'Ao clicar em Jogar ele será restaurado automaticamente (ou clique ao lado).'}
+          </div>
+          <button
+            className="btn btn-primary btn-sm"
+            disabled={busy}
+            onClick={() => handleRestore(pendingRemoteSnapshot.id)}
+          >
+            <RotateCcw size={14} /> Restaurar Agora
+          </button>
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="tabs">
@@ -908,6 +969,7 @@ export const GameDetail: React.FC<GameDetailProps> = ({
             </div>
           </div>
 
+          {!isSyncOnly && game.installDir && (
           <div className="panel" style={{ borderColor: 'rgba(59, 130, 246, 0.35)' }}>
             <div className="panel-header">
               <h3 className="panel-title">
@@ -959,6 +1021,7 @@ export const GameDetail: React.FC<GameDetailProps> = ({
                   : 'Salvar Jogo Completo no Cofre'}
             </button>
           </div>
+          )}
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 18 }}>
             <div className="panel">

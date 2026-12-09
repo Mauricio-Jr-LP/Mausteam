@@ -307,6 +307,7 @@ export function writePortableGameProfile(vaultDir: string, game: GameEntry): voi
     tags: game.tags,
     coverColor: game.coverColor,
     coverUrl: game.coverUrl || existing?.coverUrl,
+    managementMode: game.managementMode || existing?.managementMode,
     executable: game.executable,
     launchArgs: game.launchArgs,
     paths: game.paths,
@@ -366,6 +367,7 @@ export function writePortableHubMetadata(
     updatedAt: new Date().toISOString(),
     preferences: {
       autoBackupOnExit: settings.autoBackupOnExit,
+      autoRestoreOnLaunch: settings.autoRestoreOnLaunch,
       maxSnapshotsPerGame: settings.maxSnapshotsPerGame,
       includeModsInSnapshot: settings.includeModsInSnapshot,
     },
@@ -396,6 +398,9 @@ export function mergeVaultMetadataIntoLocal(
 
   if (vaultMeta && options?.adoptVaultPreferences !== false) {
     settingsPatch.autoBackupOnExit = vaultMeta.preferences.autoBackupOnExit;
+    if (typeof vaultMeta.preferences.autoRestoreOnLaunch === 'boolean') {
+      settingsPatch.autoRestoreOnLaunch = vaultMeta.preferences.autoRestoreOnLaunch;
+    }
     settingsPatch.maxSnapshotsPerGame = vaultMeta.preferences.maxSnapshotsPerGame;
     settingsPatch.includeModsInSnapshot = vaultMeta.preferences.includeModsInSnapshot;
   }
@@ -591,6 +596,31 @@ export function listSnapshots(vaultDir: string, gameId: string): SnapshotMeta[] 
 
   snapshots.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   return snapshots;
+}
+
+/**
+ * Finds the newest non-safety snapshot in the Vault (ignoring `pre-restore` snapshots)
+ * that was created on a DIFFERENT PC and hasn't been synced onto this PC yet.
+ */
+export function findPendingRemoteSnapshot(
+  vaultDir: string,
+  game: GameEntry,
+  currentMachineName = os.hostname()
+): SnapshotMeta | null {
+  const snapshots = listSnapshots(vaultDir, game.id).filter((s) => s.reason !== 'pre-restore');
+  if (snapshots.length === 0) return null;
+
+  const latest = snapshots[0];
+  // Already synced this exact snapshot on this PC
+  if (game.lastSyncedSnapshotId && game.lastSyncedSnapshotId === latest.id) {
+    return null;
+  }
+  // If the latest snapshot came from this same PC, nothing remote to pull
+  if (latest.machineName.toLowerCase() === currentMachineName.toLowerCase()) {
+    return null;
+  }
+
+  return latest;
 }
 
 export function pruneOldSnapshots(vaultDir: string, gameId: string, maxSnapshots: number): void {
